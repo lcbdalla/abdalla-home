@@ -1564,21 +1564,23 @@ function NovaPessoaSheet({ showToast, onCriado, onFechar }) {
 // Acesso de visitante: cria um perfil temporário (só controle) e um QR Code de entrada rápida.
 /* ---- Convite para visitante (link pelo WhatsApp) ----
    Quem convida escolhe dia e horário; o convite vale do horário até 5 h depois e abre o Portão
-   Principal UMA vez, com o convidado a até 500 m do portão (tudo conferido na função "convite"). */
+   Principal UMA vez, com o convidado a até 500 m do portão (tudo conferido na função "convite").
+   Convite de GRUPO (grupo=true): o mesmo link abre o portão várias vezes no período (1 vez por minuto,
+   no máximo) e não destranca a porta da casa. */
 const linkConvite = (token) => `${window.location.origin}${window.location.pathname}#convite=${token}`;
 const fmtConvite = (iso) => new Date(iso).toLocaleString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 const horaBR = (ms) => new Date(ms).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 function textoConvite(c, nomeEu) {
   const ini = Date.parse(c.inicio);
-  return `Olá${c.convidado ? ", " + c.convidado : ""}! Você foi convidado por ${String(nomeEu).split(" ")[0]} para o Rancho Abdalla.\n`
-    + `Acesse seu convite: ${linkConvite(c.token)}\n`
+  return `Olá${c.convidado ? ", " + c.convidado : ""}! ${c.grupo ? "Vocês foram convidados" : "Você foi convidado"} por ${String(nomeEu).split(" ")[0]} para o Rancho Abdalla.\n`
+    + `Acesse ${c.grupo ? "o convite (cada um pode abrir o portão com este mesmo link)" : "seu convite"}: ${linkConvite(c.token)}\n`
     + `Vale em ${new Date(ini).toLocaleDateString("pt-BR")} das ${horaBR(ini)} às ${horaBR(ini + 5 * 3600000)}.`;
 }
 function ConviteSheet({ nomeEu, showToast, onFechar }) {
   const hoje = new Date(), dois = (n) => String(n).padStart(2, "0");
   const [data, setData] = useState(`${hoje.getFullYear()}-${dois(hoje.getMonth() + 1)}-${dois(hoje.getDate())}`);
   const [hora, setHora] = useState(`${dois(hoje.getHours())}:00`);
-  const [convidado, setConvidado] = useState(""), [salvando, setSalvando] = useState(false);
+  const [convidado, setConvidado] = useState(""), [salvando, setSalvando] = useState(false), [grupo, setGrupo] = useState(false);
   const [criado, setCriado] = useState(null), [lista, setLista] = useState(null);
   const carregar = () => supabase.from("convites").select("*").is("encerrado_em", null).gte("inicio", new Date(Date.now() - 5 * 3600000).toISOString()).order("inicio")
     .then(({ data: d }) => setLista(d || []));
@@ -1590,9 +1592,9 @@ function ConviteSheet({ nomeEu, showToast, onFechar }) {
     setSalvando(true);
     const bytes = crypto.getRandomValues(new Uint8Array(24));
     const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    const { data: c, error } = await supabase.from("convites").insert({ token, nome_criador: nomeEu || "Rancho Abdalla", convidado: convidado.trim() || null, inicio: inicio.toISOString() }).select().single();
+    const { data: c, error } = await supabase.from("convites").insert({ token, nome_criador: nomeEu || "Rancho Abdalla", convidado: convidado.trim() || null, inicio: inicio.toISOString(), ...(grupo ? { grupo: true } : {}) }).select().single();
     setSalvando(false);
-    if (error) { showToast(/convites/.test(error.message) ? "Falta rodar o SQL convites.sql no Supabase." : "Erro ao criar: " + error.message); return; }
+    if (error) { showToast(/grupo/.test(error.message) ? "Falta rodar o SQL convites-grupo.sql no Supabase." : /convites/.test(error.message) ? "Falta rodar o SQL convites.sql no Supabase." : "Erro ao criar: " + error.message); return; }
     setCriado(c); carregar();
   };
   const cancelar = async (c) => {
@@ -1613,8 +1615,14 @@ function ConviteSheet({ nomeEu, showToast, onFechar }) {
     <Sheet titulo="Convite para visitante" onFechar={onFechar}>
       {!criado ? (
         <div className="flex flex-col" style={{ gap: 10 }}>
-          <div style={{ color: C.cinza, fontSize: 13.5 }}>O convidado recebe um link. A partir do horário escolhido, e por 5 horas, ele pode abrir o Portão Principal uma vez, estando a até 500 m do portão. A porta da frente da Casa Alta é destrancada quando o portão abre.</div>
-          <label style={{ fontSize: 13, fontWeight: 700, color: C.cinza }}>Nome do convidado (opcional)<input value={convidado} onChange={(e) => setConvidado(e.target.value)} placeholder="Ex.: João" style={{ ...campo, marginTop: 4 }} /></label>
+          <label className="flex items-center gap-3" style={{ fontSize: 14.5, color: C.terra, cursor: "pointer", fontWeight: 600 }}>
+            <input type="checkbox" checked={grupo} onChange={(e) => setGrupo(e.target.checked)} style={{ width: 20, height: 20, accentColor: C.pasto }} />
+            Convite para grupo (várias pessoas usam o mesmo link)
+          </label>
+          <div style={{ color: C.cinza, fontSize: 13.5 }}>{grupo
+            ? "Todos do grupo recebem o mesmo link. A partir do horário escolhido, e por 5 horas, cada um pode abrir o Portão Principal quando chegar, estando a até 500 m do portão. O portão fecha sozinho depois de cada entrada. A porta da casa NÃO é destrancada."
+            : "O convidado recebe um link. A partir do horário escolhido, e por 5 horas, ele pode abrir o Portão Principal uma vez, estando a até 500 m do portão. A porta da frente da Casa Alta é destrancada quando o portão abre."}</div>
+          <label style={{ fontSize: 13, fontWeight: 700, color: C.cinza }}>{grupo ? "Nome do grupo (opcional)" : "Nome do convidado (opcional)"}<input value={convidado} onChange={(e) => setConvidado(e.target.value)} placeholder={grupo ? "Ex.: Amigos do futebol" : "Ex.: João"} style={{ ...campo, marginTop: 4 }} /></label>
           <div className="flex gap-2">
             <label className="flex-1" style={{ fontSize: 13, fontWeight: 700, color: C.cinza }}>Dia<input type="date" value={data} onChange={(e) => setData(e.target.value)} style={{ ...campo, marginTop: 4 }} /></label>
             <label style={{ fontSize: 13, fontWeight: 700, color: C.cinza, width: 130 }}>Horário<input type="time" value={hora} onChange={(e) => setHora(e.target.value)} style={{ ...campo, marginTop: 4 }} /></label>
@@ -1636,10 +1644,10 @@ function ConviteSheet({ nomeEu, showToast, onFechar }) {
           {lista.map((c) => (
             <div key={c.id} className="flex items-center gap-2" style={{ borderTop: `1px solid ${C.linha}`, padding: "8px 0" }}>
               <div className="flex-1 min-w-0">
-                <div style={{ fontSize: 14, fontWeight: 700, color: C.terra }}>{c.convidado || "Convidado"}{c.usado_em ? " · já entrou" : ""}</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: C.terra }}>{c.convidado || (c.grupo ? "Grupo" : "Convidado")}{c.grupo ? " · grupo" : c.usado_em ? " · já entrou" : ""}</div>
                 <div style={{ fontSize: 12.5, color: C.cinza }}>{fmtConvite(c.inicio)} · por {String(c.nome_criador).split(" ")[0]}</div>
               </div>
-              {!c.usado_em && <button onClick={() => compartilhar(c)} aria-label="Enviar de novo" style={{ padding: 6, color: C.pasto }}><MessageCircle size={17} /></button>}
+              {(c.grupo || !c.usado_em) && <button onClick={() => compartilhar(c)} aria-label="Enviar de novo" style={{ padding: 6, color: C.pasto }}><MessageCircle size={17} /></button>}
               <button onClick={() => cancelar(c)} aria-label="Cancelar convite" style={{ padding: 6, color: C.vermelho }}><Trash2 size={17} /></button>
             </div>
           ))}
@@ -1693,13 +1701,13 @@ export function ConvitePage({ token }) {
             {(info.estado === "encerrado" || info.estado === "expirado") && passo !== "aberto" && <div style={{ color: C.cinza, fontSize: 15 }}>Este convite já foi encerrado.</div>}
             {info.estado === "usado" && passo !== "aberto" && <div style={{ color: C.cinza, fontSize: 15 }}>O portão já foi aberto com este convite.</div>}
             {passo === "aberto" ? (
-              <div style={{ color: C.pasto, fontSize: 16, fontWeight: 700 }}>Portão abrindo! Pode entrar. A porta da frente da casa está sendo destrancada para você. O portão fecha sozinho em seguida.</div>
+              <div style={{ color: C.pasto, fontSize: 16, fontWeight: 700 }}>Portão abrindo! Pode entrar.{info.grupo ? "" : " A porta da frente da casa está sendo destrancada para você."} O portão fecha sozinho em seguida.</div>
             ) : info.estado === "ativo" && (<>
               <button onClick={abrir} disabled={!!passo} className="flex items-center justify-center gap-3"
                 style={{ width: "100%", background: C.pasto, color: "#fff", borderRadius: 16, padding: "20px 14px", fontWeight: 800, fontSize: 20, opacity: passo ? 0.7 : 1, boxShadow: "0 12px 26px -14px rgba(0,0,0,.5)" }}>
                 <DoorOpen size={26} /> {passo === "local" ? "Conferindo onde você está…" : passo === "abrindo" ? "Abrindo…" : "Abrir o portão"}
               </button>
-              <div style={{ fontSize: 12.5, color: C.cinza, marginTop: 8 }}>Funciona uma vez, quando você estiver a até 500 m do portão.</div>
+              <div style={{ fontSize: 12.5, color: C.cinza, marginTop: 8 }}>{info.grupo ? `Funciona para todos do grupo até as ${horaBR(Date.parse(info.fim))}, quando cada um estiver a até 500 m do portão.` : "Funciona uma vez, quando você estiver a até 500 m do portão."}</div>
             </>)}
             {aviso && <div style={{ color: C.vermelho, fontSize: 14, fontWeight: 600, marginTop: 10 }}>{aviso}</div>}
           </div>

@@ -8,6 +8,8 @@
 //             celular está a até 500 m do portão; abre o Portão Principal e, em segundo plano:
 //             quando o portão aparece aberto, destranca a porta da frente da Casa Alta; 45 s
 //             depois fecha o portão; 10 s depois desativa o link.
+//             Convite de GRUPO (grupo=true): o link abre várias vezes no período (no máximo 1 vez por
+//             minuto, usado_em = última abertura), não destranca a porta e não é desativado.
 // O token do Home Assistant fica só aqui (tabela ha_config, lida com a chave secreta).
 //
 // Deploy: painel do Supabase > Edge Functions > Deploy a new function > Via Editor.
@@ -135,10 +137,10 @@ Deno.serve(async (req) => {
   }
 
   const agora = Date.now(), ini = Date.parse(c.inicio), fim = ini + DURACAO_MS;
-  const estado = c.encerrado_em ? "encerrado" : agora < ini ? "cedo" : agora > fim ? "expirado" : c.usado_em ? "usado" : "ativo";
+  const estado = c.encerrado_em ? "encerrado" : agora < ini ? "cedo" : agora > fim ? "expirado" : c.usado_em && !c.grupo ? "usado" : "ativo";
 
   if (body.acao === "ver") {
-    return json({ estado, inicio: c.inicio, fim: new Date(fim).toISOString(), convidadoPor: c.nome_criador, convidado: c.convidado, lat, lon });
+    return json({ estado, inicio: c.inicio, fim: new Date(fim).toISOString(), convidadoPor: c.nome_criador, convidado: c.convidado, grupo: !!c.grupo, lat, lon });
   }
 
   if (body.acao === "abrir") {
@@ -150,13 +152,15 @@ Deno.serve(async (req) => {
     const d = distanciaM(meuLat, meuLon, lat, lon);
     if (d - precisao > RAIO_M) return json({ error: `Você está a ${(d / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} km do portão. O botão funciona quando você estiver a até ${RAIO_M} m.`, longe: true }, 403);
 
-    // Um uso só: marca antes de abrir (dois toques seguidos não abrem duas vezes).
-    const { data: marcado } = await admin.from("convites").update({ usado_em: new Date().toISOString() }).eq("id", c.id).is("usado_em", null).is("encerrado_em", null).select("id");
-    if (!marcado?.length) return json({ error: "Este convite já foi usado." }, 409);
+    // Individual: um uso só. Grupo: no máximo 1 abertura por minuto. Marca antes de abrir (dois toques seguidos não abrem duas vezes).
+    let marca = admin.from("convites").update({ usado_em: new Date().toISOString() }).eq("id", c.id).is("encerrado_em", null);
+    marca = c.grupo ? marca.or(`usado_em.is.null,usado_em.lt.${new Date(agora - 60000).toISOString()}`) : marca.is("usado_em", null);
+    const { data: marcado } = await marca.select("id");
+    if (!marcado?.length) return json({ error: c.grupo ? "O portão acabou de ser aberto por alguém do grupo. Espere 1 minuto e tente de novo." : "Este convite já foi usado." }, 409);
 
     const r = await servico("cover", "open_cover", PORTAO);
     if (!r.ok) {
-      await admin.from("convites").update({ usado_em: null }).eq("id", c.id); // deixa tentar de novo
+      await admin.from("convites").update({ usado_em: c.grupo ? c.usado_em : null }).eq("id", c.id); // deixa tentar de novo
       return json({ error: "O portão não respondeu. Tente de novo em instantes." }, 502);
     }
 
@@ -169,10 +173,11 @@ Deno.serve(async (req) => {
         const st = rs && rs.ok ? (await rs.json()).state : "";
         abriu = st === "open" || st === "opening";
       }
-      if (!abriu) { await admin.from("convites").update({ usado_em: null }).eq("id", c.id); return; } // não abriu: pode tentar de novo
-      await servico("lock", "unlock", PORTA);
+      if (!abriu) { await admin.from("convites").update({ usado_em: c.grupo ? c.usado_em : null }).eq("id", c.id); return; } // não abriu: pode tentar de novo
+      if (!c.grupo) await servico("lock", "unlock", PORTA);
       await esperar(45000);
       await servico("cover", "close_cover", PORTAO);
+      if (c.grupo) return; // grupo: o link continua valendo até o fim do período
       await esperar(10000);
       await admin.from("convites").update({ encerrado_em: new Date().toISOString() }).eq("id", c.id);
     })());
