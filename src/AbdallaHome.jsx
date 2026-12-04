@@ -5122,7 +5122,9 @@ function SeletorAparelho({ ents, areas, usados, comodo, ambId, onEscolher, onTra
     </div>
   );
 }
-function AmbienteGerenciar({ amb, pavimentos, itens, ents, areas, usados, onRenomearAmb, onExcluirAmb, onMoverAmb, onVisitanteAmb, onAddEquip, onTipoEquip, onNomeEquip, onDelEquip, onRotulo, onMoverEquip }) {
+// Gerenciar: tocar no ícone de uma tecla liga/desliga, para achar qual luz é antes de dar o nome.
+const ALTERNAVEL = ["switch", "light", "input_boolean", "fan"];
+function AmbienteGerenciar({ amb, pavimentos, itens, ents, areas, usados, onRenomearAmb, onExcluirAmb, onMoverAmb, onVisitanteAmb, onAddEquip, onTipoEquip, onNomeEquip, onDelEquip, onRotulo, onMoverEquip, onAlternar }) {
   const [editando, setEditando] = useState(false);
   const [nome, setNome] = useState(amb.nome);
   const [abrindoSel, setAbrindoSel] = useState(false);
@@ -5167,10 +5169,18 @@ function AmbienteGerenciar({ amb, pavimentos, itens, ents, areas, usados, onReno
           return (
             <div key={q.id} style={{ background: C.card, border: `1px solid ${C.linha}`, borderRadius: 10, padding: 10, marginBottom: 7 }}>
               <div className="flex items-start gap-2 mb-2">
-                <span style={{ fontSize: 16, lineHeight: "18px" }}>{CTRL_EMOJI[q.tipo] || "●"}</span>
+                {ALTERNAVEL.includes(q.entity_id.split(".")[0]) && onAlternar ? (() => {
+                  const on = live?.state === "on", ind = !live || ["unavailable", "unknown"].includes(live.state);
+                  return (
+                    <button onClick={() => onAlternar(q.entity_id)} disabled={ind} title={ind ? "Sem estado no Home Assistant" : on ? "Ligado: toque para desligar" : "Desligado: toque para ligar"} aria-label={`${on ? "Desligar" : "Ligar"} ${q.nome || original}`}
+                      style={{ flexShrink: 0, width: 40, height: 40, borderRadius: 10, fontSize: 18, display: "flex", alignItems: "center", justifyContent: "center", background: on ? alfa(C.ambar, 22) : C.bg, border: `2px solid ${on ? C.ambar : C.linha}`, opacity: ind ? 0.45 : 1 }}>
+                      {CTRL_EMOJI[q.tipo] || "●"}
+                    </button>
+                  );
+                })() : <span style={{ fontSize: 16, lineHeight: "18px" }}>{CTRL_EMOJI[q.tipo] || "●"}</span>}
                 <div className="flex-1 min-w-0">
                   <div className="truncate" style={{ fontWeight: 600, fontSize: 13.5, color: C.terra }}>{q.nome || original}</div>
-                  <div className="truncate" style={{ fontSize: 10.5, color: C.cinzaClaro }}>{q.entity_id}</div>
+                  <div className="truncate" style={{ fontSize: 10.5, color: C.cinzaClaro }}>{q.entity_id}{ALTERNAVEL.includes(q.entity_id.split(".")[0]) && live && !["unavailable", "unknown"].includes(live.state) ? (live.state === "on" ? " · ligado" : " · desligado") : ""}</div>
                 </div>
                 <button onClick={() => onDelEquip(q.id)} title="Remover do cômodo" style={{ background: C.vermelhoClaro, borderRadius: 9, padding: 7, flexShrink: 0 }}><Trash2 size={14} style={{ color: C.vermelho }} /></button>
               </div>
@@ -5241,7 +5251,7 @@ function PavimentoGerenciar({ pav, pavimentos, ambientes, equipamentos, ents, ar
           <AmbienteGerenciar key={a.id} amb={a} pavimentos={pavimentos} ents={ents} areas={areas} usados={usados}
             itens={equipamentos.filter((q) => q.ambiente_id === a.id).sort((x, y) => x.ordem - y.ordem)}
             onRenomearAmb={cbs.onRenomearAmb} onExcluirAmb={cbs.onExcluirAmb} onMoverAmb={cbs.onMoverAmb} onVisitanteAmb={cbs.onVisitanteAmb}
-            onAddEquip={cbs.onAddEquip} onTipoEquip={cbs.onTipoEquip} onNomeEquip={cbs.onNomeEquip} onDelEquip={cbs.onDelEquip} onRotulo={cbs.onRotulo} onMoverEquip={cbs.onMoverEquip} />
+            onAddEquip={cbs.onAddEquip} onTipoEquip={cbs.onTipoEquip} onNomeEquip={cbs.onNomeEquip} onDelEquip={cbs.onDelEquip} onRotulo={cbs.onRotulo} onMoverEquip={cbs.onMoverEquip} onAlternar={cbs.onAlternar} />
         ))}
         <div className="flex gap-2 mt-1">
           <input value={novoAmb} onChange={(e) => setNovoAmb(e.target.value)} placeholder="Novo cômodo (ex.: Sala TV)" style={inpControle} />
@@ -5466,7 +5476,7 @@ function GerenciarView({ pavimentos, ambientes, equipamentos, ents, areas, cbs }
             <AmbienteGerenciar key={a.id} amb={a} pavimentos={pavimentos} ents={ents} areas={areas} usados={usados}
               itens={equipamentos.filter((q) => q.ambiente_id === a.id).sort((x, y) => x.ordem - y.ordem)}
               onRenomearAmb={cbs.onRenomearAmb} onExcluirAmb={cbs.onExcluirAmb} onMoverAmb={cbs.onMoverAmb} onVisitanteAmb={cbs.onVisitanteAmb}
-              onAddEquip={cbs.onAddEquip} onTipoEquip={cbs.onTipoEquip} onNomeEquip={cbs.onNomeEquip} onDelEquip={cbs.onDelEquip} onRotulo={cbs.onRotulo} onMoverEquip={cbs.onMoverEquip} />
+              onAddEquip={cbs.onAddEquip} onTipoEquip={cbs.onTipoEquip} onNomeEquip={cbs.onNomeEquip} onDelEquip={cbs.onDelEquip} onRotulo={cbs.onRotulo} onMoverEquip={cbs.onMoverEquip} onAlternar={cbs.onAlternar} />
           ))}
         </div>
       )}
@@ -6245,6 +6255,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
     if (okTxt) { setAviso({ texto: okTxt }); setTimeout(() => setAviso((a) => (a && !a.erro ? null : a)), 2200); }
   };
   const cbs = {
+    onAlternar: (id) => enviar("homeassistant", "toggle", id),
     onCriarPav: (nome) => salvar(supabase.from("pavimentos").insert({ nome, ordem: pavimentos.length }), "Pavimento criado"),
     onRenomearPav: (id, nome) => salvar(supabase.from("pavimentos").update({ nome }).eq("id", id)),
     onExcluirPav: (id) => salvar(supabase.from("pavimentos").delete().eq("id", id), "Pavimento excluído"),
