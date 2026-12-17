@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import QRCode from "qrcode";
 import { supabase } from "./supabaseClient";
+import PainelInfantil from "./PainelInfantil.jsx"; // modelo infantil do Controle ("Castelo Encantado")
 import CATALOGO_LAB from "./catalogoLab.json"; // aparelhos do painel LAB do Home Assistant (lista revisada)
 
 /* ============================================================
@@ -5620,15 +5621,15 @@ function GradeEquip({ itens, enviar, expandidos, toggleExpand, podeArrastar, onR
    neste celular. No painel pessoal, segurar um nível, cômodo ou aparelho abre as opções: ocultar
    (mostrando ou não o que tem dentro) e mudar o aparelho de cômodo. O "Padrão" é o que o gestor
    monta para todos: não dá para apagar, e voltar para ele desfaz tudo na hora. */
-function PaineisSheet({ paineis, ativo, ocultos, onEscolher, onCriar, onRenomear, onExcluir, onMostrar, onFechar }) {
-  const linha = (id, nome, apagavel) => {
+function PaineisSheet({ paineis, ativo, ocultos, podeCriar, onEscolher, onCriar, onRenomear, onExcluir, onMostrar, onFechar }) {
+  const linha = (id, nome, apagavel, nota = "de todos") => {
     const sel = ativo === id;
     return (
       <div key={id} className="flex items-center gap-2" style={{ background: sel ? C.pastoClaro : C.card, border: `1px solid ${sel ? C.pasto : C.linha}`, borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
         <button onClick={() => onEscolher(id)} className="flex items-center gap-2 flex-1 min-w-0" style={{ textAlign: "left" }}>
           {sel ? <CheckCircle2 size={18} style={{ color: C.pasto, flexShrink: 0 }} /> : <span style={{ width: 18, height: 18, borderRadius: 999, border: `2px solid ${C.cinzaClaro}`, flexShrink: 0 }} />}
           <span className="truncate" style={{ fontWeight: 700, color: C.terra }}>{nome}</span>
-          {!apagavel && <span style={{ fontSize: 11.5, color: C.cinzaClaro, fontWeight: 600, flexShrink: 0 }}>· de todos</span>}
+          {!apagavel && <span style={{ fontSize: 11.5, color: C.cinzaClaro, fontWeight: 600, flexShrink: 0 }}>· {nota}</span>}
         </button>
         {apagavel && <button onClick={() => onRenomear(id)} title="Renomear" style={{ color: C.cinza, padding: 4 }}><Pencil size={16} /></button>}
         {apagavel && <button onClick={() => onExcluir(id)} title="Excluir" style={{ color: C.vermelho, padding: 4 }}><Trash2 size={16} /></button>}
@@ -5638,8 +5639,9 @@ function PaineisSheet({ paineis, ativo, ocultos, onEscolher, onCriar, onRenomear
   return (
     <Sheet titulo="Dashboard" onFechar={onFechar}>
       {linha("padrao", "Padrão", false)}
+      {linha("infantil", "Castelo Encantado", false, "infantil")}
       {paineis.map((x) => linha(x.id, x.nome, true))}
-      <button onClick={onCriar} className="flex items-center justify-center gap-2" style={{ width: "100%", background: C.pasto, color: "#fff", borderRadius: 12, padding: 13, fontWeight: 700, marginTop: 4 }}><Plus size={18} /> Novo painel</button>
+      {podeCriar && <button onClick={onCriar} className="flex items-center justify-center gap-2" style={{ width: "100%", background: C.pasto, color: "#fff", borderRadius: 12, padding: 13, fontWeight: 700, marginTop: 4 }}><Plus size={18} /> Novo painel</button>}
       {ativo !== "padrao" && ocultos.length > 0 && (
         <div style={{ marginTop: 16 }}>
           <div style={{ fontSize: 12.5, fontWeight: 800, color: C.cinza, textTransform: "uppercase", marginBottom: 6 }}>Escondido neste painel</div>
@@ -5766,6 +5768,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
   const setPaineis = (fn) => setPaineisSt((p0) => { const n = fn(p0); try { localStorage.setItem(chavePaineis, JSON.stringify(n)); } catch { /* ok */ } return n; });
   const painel = podePessoal ? paineis.lista.find((x) => x.id === paineis.ativo) || null : null;
   const cfgP = painel?.cfg || {};
+  const infantil = paineis.ativo === "infantil"; // modelo "Castelo Encantado" (qualquer pessoa pode escolher)
   const mudarCfg = (fn) => setPaineis((p0) => ({ ...p0, lista: p0.lista.map((x) => (x.id === p0.ativo ? { ...x, cfg: fn({ ocultoPav: {}, ocultoAmb: {}, ocultoEq: {}, mover: {}, ...(x.cfg || {}) }) } : x)) }));
   const [paineisAberto, setPaineisAberto] = useState(false);
   const [menuPainel, setMenuPainel] = useState(null); // { tipo: "pav"|"amb"|"eq", id, nome, ambId?, dbIds? }
@@ -6665,6 +6668,27 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
         } };
     }).filter(Boolean).reverse(); // a luz fica na ponta direita
   };
+  // Modelo infantil: uma lista só de cômodos, com os mesmos comandos dos atalhos. Ficam DE FORA, por
+  // segurança: portão, fechadura, lareira, coifa, bombas e aquecedor da piscina, flap da TV, ar do servidor e botões soltos.
+  const TIPO_INFANTIL = { luz: "luz", ar: "ar", persiana: "cortina", tv: "tv", som: "som", chafariz: "chafariz" };
+  const comodosInfantis = () => listaPavBase.flatMap((p) => p.comodos.map((c) => ({
+    id: c.id, nome: semQuarto(c.nome), andar: p.nome,
+    // Grupo só de luzes (ex.: "Banheiros" da Varanda) vira um brinquedo só; o ar do servidor nunca entra.
+    itens: c.itens.flatMap((x) => (x.tipo === "grupoLuzes" && !x.membros.every((m) => categoriaAtalho(m) === "luz") ? x.membros : [x])).flatMap((x) => {
+      if (/servidor/i.test(`${c.nome} ${x.nome} ${x.attributes?.friendly_name || ""}`)) return [];
+      if (x.tipo === "grupoLuzes") {
+        const on = x.membros.filter(estaLigado);
+        return [{ key: x.dbId, nome: x.nome, tipo: "luz", ligado: on.length > 0, disponivel: x.disponivel,
+          alternar: async () => { for (const m of on.length ? on : x.membros.filter((y) => y.disponivel)) { ligaHA(m, !on.length); await esperar(300); } } }];
+      }
+      const cat = categoriaAtalho(x), t = TIPO_INFANTIL[cat] && TIPOS_ATALHO.find((y) => y.k === cat);
+      if (!t) return [];
+      const ligado = !!t.aceso(x), a = x.attributes || {}, temp = cat === "ar" ? a.temperature : null;
+      return [{ key: x.dbId, nome: x.nome, tipo: TIPO_INFANTIL[cat], ligado, disponivel: x.disponivel !== false,
+        alternar: () => t.agir(x, !ligado), abrir: () => t.agir(x, true), fechar: () => t.agir(x, false),
+        temp, mudarTemp: (d) => temp != null && enviar("climate", "set_temperature", x.id, { temperature: Math.min(a.max_temp ?? 30, Math.max(a.min_temp ?? 16, Math.round(temp + d))) }) }];
+    }),
+  }))).filter((c) => c.itens.length > 0);
   const topoDoCabecalho = () => setTopoPortao(Math.max(0, Math.round(cabRef.current?.getBoundingClientRect().bottom || 0)) + 6);
   return (
     // overflowX "clip" (e não "hidden"): "hidden" impediria o cabeçalho de ficar fixo no alto.
@@ -6739,7 +6763,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
         {portaAberta && <PortaModal ent={entsVis[PORTA_ID]} enviar={enviar} onFechar={() => setPortaAberta(false)} topo={topoPortao} cameras={camerasDe(PORTA_CAMERAS)} />}
         <InstalarPrompt />
         {/* Mesmo verde do cabeçalho do app de tarefas, em versão compacta. */}
-        <header ref={cabRef} style={{ background: C.cabecalho, color: "#fff", padding: "10px 12px", borderBottomLeftRadius: 18, borderBottomRightRadius: 18, position: "sticky", top: 0, zIndex: 45 }}>
+        <header ref={cabRef} style={{ background: infantil && modo === "usar" ? "#b8387f" : C.cabecalho, color: "#fff", padding: "10px 12px", borderBottomLeftRadius: 18, borderBottomRightRadius: 18, position: "sticky", top: 0, zIndex: 45 }}>
           <div className="flex items-center gap-2">
             {/* Casinha: volta ao app de Tarefas (quem tem). */}
             {onVoltar
@@ -6755,8 +6779,8 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
             ))}
             <BotaoTempo />
             {/* O menu ⋮ aparece para quem tem a chave "Menu ⋮ do Controle" (tudo) ou "Pode montar o
-                próprio painel" (só o Dashboard). */}
-            {(eu?.podeMenuControle || podePessoal) && (
+                próprio painel". Para os demais, só o Dashboard (escolher o modelo da tela). */}
+            {(
               <MenuPontinhos aberto={menuAberto} setAberto={setMenuAberto} itens={[
                 // Portão e Porta Entrada sempre em primeiro; depois o Dashboard e o resto.
                 ...(!eu?.podeMenuControle ? [] : [
@@ -6767,7 +6791,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
                   ...(!usarProxy ? [{ key: "cameras", icon: Cctv, cor: C.lago, txt: "Câmeras", on: () => setCamerasAberto(true) }] : []),
                   ...(!usarProxy ? [{ key: "robos", icon: Bot, cor: C.lago, txt: "Robôs", on: () => setRobosAberto(true) }] : []),
                 ]),
-                ...(podePessoal && modo === "usar" ? [{ key: "dash", icon: LayoutGrid, cor: C.lago, txt: `Dashboard · ${painel ? painel.nome : "Padrão"}`, on: () => setPaineisAberto(true) }] : []),
+                ...(modo === "usar" ? [{ key: "dash", icon: LayoutGrid, cor: C.lago, txt: `Dashboard · ${infantil ? "Castelo Encantado" : painel ? painel.nome : "Padrão"}`, on: () => setPaineisAberto(true) }] : []),
                 ...(!eu?.podeMenuControle ? [] : [
                 // Mesmos itens do ⋮ das tarefas (com "Tarefas" no lugar de "Controle da casa") + Configuração.
                 ...(souGestor && modo === "usar" ? [{ key: "config", icon: Wrench, cor: C.pasto, txt: "Configuração", on: () => setModo("gerenciar") }] : []),
@@ -6809,14 +6833,15 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
               {souGestor && <div className="mt-3"><button onClick={() => setModo("gerenciar")} style={{ background: C.pasto, color: "#fff", borderRadius: 10, padding: "10px 18px", fontWeight: 700 }}>Organizar agora</button></div>}
             </div>
           )}
-          {modo === "usar" && telaOk && souGestor && listaPav.length > 0 && (
+          {modo === "usar" && telaOk && infantil && listaPavBase.length > 0 && <PainelInfantil comodos={comodosInfantis()} nome={primeiroNome} />}
+          {modo === "usar" && telaOk && !infantil && souGestor && listaPav.length > 0 && (
             editando ? (
               <div className="flex items-center justify-end mb-3" style={{ position: "sticky", top: 6, zIndex: 20 }}>
                 <button onClick={() => setEditando(false)} style={{ background: C.pasto, color: "#fff", borderRadius: 8, padding: "6px 16px", fontWeight: 700, fontSize: 13 }}>Concluir</button>
               </div>
             ) : null
           )}
-          {modo === "usar" && telaOk && (arrPav
+          {modo === "usar" && telaOk && !infantil && (arrPav
             ? [...arrPav.ordem.map((id) => listaPav.find((x) => x.id === id)).filter(Boolean), ...listaPav.filter((x) => !arrPav.ordem.includes(x.id))]
             : listaPav).map((pav) => {
             const naMao = arrPav?.id === pav.id;
@@ -6904,8 +6929,8 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
             );
           })}
           {paineisAberto && (
-            <PaineisSheet paineis={paineis.lista} ativo={painel ? painel.id : "padrao"} ocultos={ocultosPainel}
-              onEscolher={(id) => setPaineis((p0) => ({ ...p0, ativo: id }))}
+            <PaineisSheet paineis={podePessoal ? paineis.lista : []} ativo={infantil ? "infantil" : painel ? painel.id : "padrao"} ocultos={ocultosPainel} podeCriar={podePessoal}
+              onEscolher={(id) => { setEditando(false); setPaineis((p0) => ({ ...p0, ativo: id })); if (id === "infantil" || infantil) { setPaineisAberto(false); window.scrollTo({ top: 0 }); } }}
               onCriar={() => criarPainel()}
               onRenomear={async (id) => { const atual = paineis.lista.find((x) => x.id === id); const n = await Dialog.prompt({ titulo: "Renomear painel", mensagem: "Novo nome:", valor: atual?.nome || "", okLabel: "Salvar" }); if (n && n.trim()) setPaineis((p0) => ({ ...p0, lista: p0.lista.map((x) => (x.id === id ? { ...x, nome: n.trim() } : x)) })); }}
               onExcluir={async (id) => { const atual = paineis.lista.find((x) => x.id === id); if (await Dialog.confirm({ titulo: "Excluir painel", mensagem: `Excluir o painel "${atual?.nome}"? O Padrão continua igual.`, okLabel: "Excluir", perigo: true })) setPaineis((p0) => ({ ativo: p0.ativo === id ? "padrao" : p0.ativo, lista: p0.lista.filter((x) => x.id !== id) })); }}
@@ -6917,7 +6942,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
           )}
 
           {/* Aviso flutuando embaixo da tela (antes ficava no fim da página, fora da vista). Tocar fecha. */}
-          {aviso && <div role={aviso.erro ? "alert" : "status"} onClick={() => setAviso(null)}
+          {aviso && (aviso.erro || !infantil || modo !== "usar") && <div role={aviso.erro ? "alert" : "status"} onClick={() => setAviso(null)}
             style={{ position: "fixed", left: "50%", transform: "translateX(-50%)", bottom: "calc(16px + env(safe-area-inset-bottom))", width: "calc(100% - 24px)", maxWidth: 436, zIndex: 66,
               background: aviso.erro ? C.vermelhoClaro : C.pastoClaro, color: aviso.erro ? C.vermelho : C.pastoEsc, border: `1px solid ${aviso.erro ? alfa(C.vermelho, 33) : alfa(C.pasto, 25)}`,
               borderRadius: 14, fontSize: 14, fontWeight: 600, padding: "12px 14px", boxShadow: "0 8px 22px #0003" }}>{aviso.texto}</div>}
