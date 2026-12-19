@@ -4092,6 +4092,9 @@ function BarraPosicao({ e, enviar }) {
 }
 // Ligar o ar sempre no padrão da casa: frio, 22° e vento automático (vale para todos os ares).
 const AR_PADRAO = { modo: "cool", temperatura: 22 };
+// Aquecedor da piscina (climate no HA): liga sempre em quente, 40°; o modo não aparece na tela.
+const AQUECEDOR_PADRAO = { modo: "heat", temperatura: 40 };
+const ehAquecedor = (e) => /aquec/.test(norm((e.nome || "") + " " + e.id));
 // Comandos atrasados de cada ar (sequência de desligar, vento): um toque novo cancela os anteriores,
 // senão "desligar e religar logo" terminava com o ar desligado.
 const _arTimers = {}, _arVez = {};
@@ -4099,8 +4102,9 @@ const novoToqueAr = (id) => { (_arTimers[id] || []).forEach(clearTimeout); _arTi
 function ligarAr(e, enviar) {
   const vez = novoToqueAr(e.id);
   const a = e.attributes || {};
-  const modo = (a.hvac_modes || []).includes(AR_PADRAO.modo) ? { hvac_mode: AR_PADRAO.modo } : {};
-  enviar("climate", "set_temperature", e.id, { temperature: AR_PADRAO.temperatura, ...modo });
+  const padrao = ehAquecedor(e) ? AQUECEDOR_PADRAO : AR_PADRAO;
+  const modo = (a.hvac_modes || []).includes(padrao.modo) ? { hvac_mode: padrao.modo } : {};
+  enviar("climate", "set_temperature", e.id, { temperature: padrao.temperatura, ...modo });
   if (!modo.hvac_mode) enviar("climate", "turn_on", e.id);
   // Living: demora a obedecer; o comando de vento chegava antes de ele ligar e o desligava. Fica no vento que estava.
   const auto = e.id !== "climate.ac_living_ac" && (a.fan_modes || []).find((f) => /^auto/i.test(f));
@@ -4160,7 +4164,7 @@ function CtrlAr({ e, enviar }) {
   const alvo = a.temperature; const atual = a.current_temperature;
   const passo = a.target_temp_step || 1;
   const min = a.min_temp != null ? a.min_temp : 16, max = a.max_temp != null ? a.max_temp : 30;
-  const modos = (a.hvac_modes || []).filter((m) => m !== "off");
+  const modos = ehAquecedor(e) ? [] : (a.hvac_modes || []).filter((m) => m !== "off");
   const ventos = a.fan_modes || [];
   const setTemp = (delta) => {
     if (alvo == null) return;
@@ -6639,7 +6643,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
     { k: "tv", rot: "a TV", Icon: Tv, cor: LAGO, filtro: (x) => categoriaAtalho(x) === "tv", aceso: estaLigado, agir: alternarMidia },
     { k: "som", rot: "o som", Icon: Speaker, cor: LAGO, filtro: (x) => categoriaAtalho(x) === "som", aceso: estaLigado, agir: alternarMidia },
     { k: "coifa", rot: "a coifa", Icon: AirVent, cor: C.ambar, filtro: (x) => categoriaAtalho(x) === "coifa", aceso: (x) => { const c = coifaEstado(x); return c.luz || c.vel > 0; }, agir: (x) => alternarCoifa(x, enviar) },
-    { k: "piscina", rot: "a piscina", Icon: WavesLadder, cor: "#3b9bd8", filtro: (x) => categoriaAtalho(x) === "piscina", aceso: estaLigado, agir: ligaHA },
+    { k: "piscina", rot: "a piscina", Icon: WavesLadder, cor: "#3b9bd8", filtro: (x) => categoriaAtalho(x) === "piscina", aceso: estaLigado, agir: (x, l) => (x.tipo === "ar" ? (l ? ligarAr : desligarAr)(x, enviar) : ligaHA(x, l)) },
     { k: "lareira", rot: "a lareira", Icon: Flame, cor: C.ambar, filtro: (x) => categoriaAtalho(x) === "lareira", aceso: estaLigado, agir: ligaHA },
     { k: "chafariz", rot: "o chafariz", Icon: IconeChafariz, cor: LAGO, filtro: (x) => categoriaAtalho(x) === "chafariz", aceso: estaLigado, agir: ligaHA },
   ];
