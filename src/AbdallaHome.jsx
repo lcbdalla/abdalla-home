@@ -7588,8 +7588,31 @@ function useTravarRolagem() {
     return () => { if (--_travasRolagem === 0) { el.style.overflow = ""; document.body.style.overflow = ""; } };
   }, []);
 }
+// Botão "voltar" do celular fecha o popup de cima (em vez de sair da tela). Cada popup aberto
+// ganha uma entrada no histórico; fechado pelo X, a entrada é tirada sem fechar o popup de baixo.
+const _pilhaVoltar = [];
+let _ignorarVoltar = 0;
+window.addEventListener("popstate", () => {
+  if (_ignorarVoltar > 0) { _ignorarVoltar--; return; }
+  _pilhaVoltar[_pilhaVoltar.length - 1]?.fechar.current?.();
+});
+function useVoltarFecha(onFechar) {
+  const fechar = useRef(onFechar);
+  fechar.current = onFechar;
+  useEffect(() => {
+    const id = Math.random().toString(36).slice(2);
+    const item = { id, fechar };
+    _pilhaVoltar.push(item);
+    history.pushState({ ...history.state, popup: id }, "");
+    return () => {
+      _pilhaVoltar.splice(_pilhaVoltar.indexOf(item), 1);
+      if (history.state?.popup === id) { _ignorarVoltar++; history.back(); }
+    };
+  }, []);
+}
 function Sheet({ titulo, onFechar, children, topo, acao }) {
   useTravarRolagem();
+  useVoltarFecha(onFechar);
   const cheio = topo != null;
   return (
     <div data-sem-gesto style={{ position: "fixed", inset: 0, background: "#0006", zIndex: 70, display: "flex", alignItems: "flex-end", justifyContent: "center" }} onClick={onFechar}>
