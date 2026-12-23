@@ -3,12 +3,13 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
 
-// Aplica o tema salvo (modo noturno) antes de renderizar, para não piscar branco.
+// O padrão é o modo noturno (já vem no index.html). Só quem escolheu o "Modo claro" no menu fica no claro.
 try {
-  const t = localStorage.getItem('tema')
-  if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t
-  if (t === 'dark') document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#0e1a12')
-} catch { /* sem storage: fica no tema claro */ }
+  if (localStorage.getItem('tema') === 'light') {
+    document.documentElement.dataset.theme = 'light'
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#1f5c39')
+  }
+} catch { /* sem storage: fica no modo noturno */ }
 
 // Toque em qualquer botão: vibração curtinha (Android; o iPhone não permite vibrar pelo navegador).
 document.addEventListener('click', (e) => {
