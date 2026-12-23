@@ -396,7 +396,7 @@ export default function App() {
       (async () => {
         // Se já tem alguém logado neste celular, confirma antes de trocar para o visitante.
         const { data } = await supabase.auth.getSession();
-        if (data.session && !window.confirm("Este QR Code é de um acesso de visitante. Entrar com ele vai sair da conta atual. Continuar?")) { setLogandoQR(false); return; }
+        if (data.session && !window.confirm("Atenção: este link é de VISITANTE e este celular já está com uma conta.\n\nSe continuar, a conta atual sai e este celular passa a ser do visitante. Para voltar, será preciso entrar de novo com e-mail e senha.\n\nTrocar para visitante?")) { setLogandoQR(false); return; }
         const { error } = await supabase.auth.signInWithPassword({ email, password: senha });
         if (error) { setLogandoQR(false); window.alert("Este QR Code não vale mais. Peça um novo ao administrador do rancho."); }
       })();
@@ -6803,8 +6803,9 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
                 ...(onEquipe ? [{ key: "equipe", icon: Users, cor: C.pasto, txt: "Equipe", on: onEquipe }] : []),
                 { key: "tema", icon: tema === "dark" ? Sun : Moon, cor: C.ambar, txt: tema === "dark" ? "Modo claro" : "Modo noturno", on: () => { const n = tema === "dark" ? "light" : "dark"; aplicarTema(n); setTema(n); } },
                 ...(onSobre ? [{ key: "sobre", icon: Info, cor: C.lago, txt: "Sobre a propriedade", on: onSobre }] : []),
-                ...(onSair ? [{ key: "sair", icon: LogOut, cor: C.vermelho, txt: "Sair", on: async () => { if (await Dialog.confirm({ titulo: "Sair", mensagem: "Deseja sair desta conta?", okLabel: "Sair" })) onSair(); } }] : []),
                 ]),
+                // Quem só tem o Controle (visitante, criança) não tem as Tarefas para sair por lá: sem este botão ficava preso na conta.
+                ...(onSair && (eu?.podeMenuControle || !onVoltar) ? [{ key: "sair", icon: LogOut, cor: C.vermelho, txt: "Sair", on: async () => { if (await Dialog.confirm({ titulo: "Sair", mensagem: "Deseja sair desta conta?", okLabel: "Sair" })) onSair(); } }] : []),
               ]} />
             )}
           </div>
