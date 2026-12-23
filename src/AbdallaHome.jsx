@@ -288,8 +288,15 @@ function produtosSeed() {
   return out;
 }
 
+// Volta do link "esqueci a senha" do e-mail. Lido ao carregar, antes de o Supabase limpar o endereço.
+const HASH_INICIAL = window.location.hash || "";
+const LINK_SENHA = /[#&]type=recovery(&|$)/.test(HASH_INICIAL);
+const LINK_SENHA_VENCIDO = /[#&]error_code=/.test(HASH_INICIAL);
+if (LINK_SENHA_VENCIDO) history.replaceState(null, "", window.location.pathname + window.location.search);
+
 export default function App() {
   // --- Autenticação ---
+  const [trocandoSenha, setTrocandoSenha] = useState(LINK_SENHA);
   const [session, setSession] = useState(undefined); // undefined = carregando; null = deslogado
   const [logandoQR, setLogandoQR] = useState(() => /[#&]v=/.test((typeof window !== "undefined" && window.location.hash) || ""));
   const [perfil, setPerfil] = useState(undefined);   // undefined = carregando; "removido" = sem acesso; objeto = ok
@@ -692,6 +699,7 @@ export default function App() {
   );
 
   // ---------- Telas de porta de entrada ----------
+  if (session && trocandoSenha) return <TrocarSenhaScreen onPronto={() => setTrocandoSenha(false)} />;
   if (session === undefined || perfil === undefined) return <TelaCarregando />;
   if (!session) return logandoQR ? <TelaCarregando /> : (<><LoginScreen /><InstalarPrompt /><DialogHost /></>);
   if (perfil === "removido") return (<><AcessoRemovido onSair={sair} /><DialogHost /></>);
@@ -816,6 +824,19 @@ function LoginScreen() {
   const [senha, setSenha] = useState("");
   const [erro, setErro] = useState("");
   const [entrando, setEntrando] = useState(false);
+  const [esqueci, setEsqueci] = useState(false); // tela "Esqueci a senha"
+  const [enviado, setEnviado] = useState(false);
+  const mudarTela = (v) => { setEsqueci(v); setEnviado(false); setErro(""); };
+  const pedirLink = async (e) => {
+    e?.preventDefault();
+    if (!email.trim()) return;
+    setEntrando(true); setErro("");
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: new URL(import.meta.env.BASE_URL, window.location.href).href });
+    setEntrando(false);
+    if (!error) setEnviado(true);
+    else if (error.status === 429) setErro("Muitos pedidos seguidos. Espere alguns minutos e tente de novo.");
+    else setErro("Não consegui enviar o e-mail. Peça uma senha nova ao administrador do rancho.");
+  };
   const entrar = async (e) => {
     e?.preventDefault();
     if (!email.trim() || !senha) return;
@@ -826,25 +847,72 @@ function LoginScreen() {
   };
   return (
     <div style={{ background: C.bg, minHeight: "100vh", fontFamily: "system-ui, sans-serif", color: C.terra, display: "flex", flexDirection: "column", justifyContent: "center" }}>
-      <form onSubmit={entrar} className="mx-auto w-full px-5" style={{ maxWidth: 400 }}>
+      <form onSubmit={esqueci ? pedirLink : entrar} className="mx-auto w-full px-5" style={{ maxWidth: 400 }}>
         <div className="text-center mb-6">
           <div style={{ background: C.pastoEsc, borderRadius: 18, width: 62, height: 62, display: "inline-flex", alignItems: "center", justifyContent: "center", marginBottom: 14 }}><MapPin size={30} color="#fff" /></div>
           <div className="font-bold text-2xl" style={{ color: C.pastoEsc }}>Abdalla Home</div>
-          <div style={{ color: C.cinza }} className="text-sm mt-1">Entre com seu e-mail e senha do Rancho Abdalla.</div>
+          <div style={{ color: C.cinza }} className="text-sm mt-1">{esqueci ? "Digite seu e-mail para receber o link e criar uma senha nova." : "Entre com seu e-mail e senha do Rancho Abdalla."}</div>
         </div>
+        {LINK_SENHA_VENCIDO && !esqueci && <div style={{ background: C.ambarClaro, color: C.terra, borderRadius: 12, padding: 12, fontSize: 14 }} className="mb-3">Este link de senha venceu ou já foi usado. Toque em "Esqueci a senha" para receber outro.</div>}
+        {enviado ? (<>
+          <div role="status" style={{ background: C.card, border: `1px solid ${C.linha}`, borderRadius: 14, padding: 16, fontSize: 14.5, lineHeight: 1.45 }}>
+            <div className="font-bold mb-1" style={{ color: C.pasto, fontSize: 16 }}>Confira seu e-mail</div>
+            Se <b style={{ wordBreak: "break-all" }}>{email.trim()}</b> tiver cadastro, o link chega em alguns minutos. Olhe também o spam.
+            <div style={{ color: C.cinza }} className="mt-2">Não chegou? Peça uma senha nova ao administrador do rancho.</div>
+          </div>
+          <button type="button" onClick={() => mudarTela(false)} style={{ width: "100%", color: C.pasto, padding: 14, fontWeight: 700, fontSize: 15 }}>Voltar para o login</button>
+        </>) : (<>
         <div style={lblSt}>E-mail</div>
         <div style={{ position: "relative", marginBottom: 12 }}>
           <Mail size={16} style={{ position: "absolute", left: 11, top: 13, color: C.cinzaClaro }} />
           <input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com" style={{ ...inpSt, paddingLeft: 34 }} />
         </div>
-        <div style={lblSt}>Senha</div>
+        {!esqueci && <><div style={lblSt}>Senha</div>
         <div style={{ position: "relative", marginBottom: 8 }}>
           <KeyRound size={16} style={{ position: "absolute", left: 11, top: 13, color: C.cinzaClaro }} />
           <input type="password" autoComplete="current-password" value={senha} onChange={(e) => setSenha(e.target.value)} placeholder="Sua senha" style={{ ...inpSt, paddingLeft: 34 }} />
-        </div>
+        </div></>}
         {erro && <div style={{ color: C.vermelho, fontSize: 13 }} className="mb-2">{erro}</div>}
-        <button type="submit" disabled={entrando || !email.trim() || !senha} style={{ width: "100%", background: entrando || !email.trim() || !senha ? C.cinzaClaro : C.pasto, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 700, fontSize: 16, marginTop: 6 }}>{entrando ? "Entrando…" : "Entrar"}</button>
-        <div style={{ color: C.cinzaClaro, fontSize: 11.5 }} className="text-center mt-4 flex items-center justify-center gap-1"><Lock size={12} /> O acesso é liberado pelo administrador do rancho.</div>
+        {(() => { const travado = entrando || !email.trim() || (!esqueci && !senha); return (
+          <button type="submit" disabled={travado} style={{ width: "100%", background: travado ? C.cinzaClaro : C.pasto, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 700, fontSize: 16, marginTop: 6 }}>{esqueci ? (entrando ? "Enviando…" : "Enviar link") : entrando ? "Entrando…" : "Entrar"}</button>
+        ); })()}
+        <button type="button" onClick={() => mudarTela(!esqueci)} style={{ width: "100%", color: C.pasto, padding: 14, fontWeight: 700, fontSize: 15 }}>{esqueci ? "Voltar para o login" : "Esqueci a senha"}</button>
+        </>)}
+        <div style={{ color: C.cinzaClaro, fontSize: 11.5 }} className="text-center mt-1 flex items-center justify-center gap-1"><Lock size={12} /> O acesso é liberado pelo administrador do rancho.</div>
+      </form>
+    </div>
+  );
+}
+
+// Aberta pelo link do e-mail "esqueci a senha": a pessoa já chega identificada e só cria a senha nova.
+function TrocarSenhaScreen({ onPronto }) {
+  const [senha, setSenha] = useState("");
+  const [erro, setErro] = useState("");
+  const [salvando, setSalvando] = useState(false);
+  const salvar = async (e) => {
+    e.preventDefault();
+    if (senha.length < 6) { setErro("A senha precisa ter pelo menos 6 caracteres."); return; }
+    setSalvando(true); setErro("");
+    const { error } = await supabase.auth.updateUser({ password: senha });
+    setSalvando(false);
+    if (!error) { onPronto(); return; }
+    setErro(error.code === "same_password" ? "Essa já é a sua senha atual. Escolha outra."
+      : error.code === "weak_password" ? "Senha muito fácil. Use mais letras e números."
+        : "Não consegui salvar a senha: " + error.message);
+  };
+  return (
+    <div style={{ background: C.bg, minHeight: "100vh", fontFamily: "system-ui, sans-serif", color: C.terra, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+      <form onSubmit={salvar} className="mx-auto w-full px-5" style={{ maxWidth: 400 }}>
+        <div className="text-center mb-6">
+          <div style={{ background: C.pastoEsc, borderRadius: 18, width: 62, height: 62, display: "inline-flex", alignItems: "center", justifyContent: "center", marginBottom: 14 }}><KeyRound size={30} color="#fff" /></div>
+          <div className="font-bold text-2xl" style={{ color: C.pastoEsc }}>Criar senha nova</div>
+          <div style={{ color: C.cinza }} className="text-sm mt-1">Anote a senha: é com ela que você vai entrar no app.</div>
+        </div>
+        <Campo label="Senha nova (6 caracteres ou mais)">
+          <input value={senha} onChange={(e) => setSenha(e.target.value)} autoComplete="new-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} style={inpSt} />
+        </Campo>
+        {erro && <div role="alert" style={{ color: C.vermelho, fontSize: 13.5 }} className="mb-2">{erro}</div>}
+        <button type="submit" disabled={salvando || !senha} style={{ width: "100%", background: salvando || !senha ? C.cinzaClaro : C.pasto, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 700, fontSize: 16 }}>{salvando ? "Salvando…" : "Salvar e entrar"}</button>
       </form>
     </div>
   );
