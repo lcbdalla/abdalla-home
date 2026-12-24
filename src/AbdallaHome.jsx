@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import QRCode from "qrcode";
 import { supabase } from "./supabaseClient";
+import { listarEnderecos, conectarEmOrdem, permissaoRedeLocal, localResponde } from "./conexaoHA.js";
 import PainelInfantil from "./PainelInfantil.jsx"; // modelo infantil do Controle ("Castelo Encantado")
 import CATALOGO_LAB from "./catalogoLab.json"; // aparelhos do painel LAB do Home Assistant (lista revisada)
 
@@ -5824,7 +5825,12 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
   const pedidosRef = useRef({}); // id -> resolve (pedidos que esperam resposta do HA)
   const assinaturasRef = useRef({}); // id -> função que recebe os eventos de uma assinatura
   const comandosRef = useRef({}); // id do comando -> entity_id (para desfazer a previsão se o HA recusar)
-  const baseUrlRef = useRef(""); // endereço do HA (para as capas: /api/media_player_proxy/...)
+  const baseUrlRef = useRef(""); // endereço do HA que conectou (câmeras e capas: /api/media_player_proxy/...)
+  const cfgHaRef = useRef(null); // { token, enderecos } só na memória: reconecta no Wi-Fi do rancho mesmo sem internet
+  const conectandoRef = useRef(0); // hora em que começou a tentar os endereços (0 = não está tentando)
+  const localOkRef = useRef(false); // o endereço local já respondeu neste aparelho (não depende mais da pergunta do Chrome)
+  const sondaRef = useRef(null); // procura do local em andamento
+  const [onde, setOnde] = useState(""); // "Local" | "Nuvem" (conexão direta ativa)
   const idRef = useRef(1);
   // Família (administrador com controle) fala direto com o Home Assistant: rápido e ao vivo.
   // Os demais (colaborador, criança, visitante) passam pelo intermediário "controle-proxy",
@@ -5947,7 +5953,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
 
   // ---- Conexão ao vivo com o Home Assistant (WebSocket) ----
   useEffect(() => {
-    let ativo = true, conectou = false, ws;
+    let ativo = true, ws;
     setStatus((s) => (s === "ok" ? "ok" : "carregando")); setErro(""); // reconexão mantém a tela
     if (usarProxy) {
       // Modo intermediário: pergunta os estados a cada 3 s (só com o app na tela).
@@ -5981,28 +5987,45 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
       return () => { ativo = false; clearTimeout(timer); proxyRefresh.current = null; };
     }
     const pend = {}; // id da requisição -> tipo (para saber qual resposta é qual)
+    const parar = new AbortController();
+    const falhou = (msg) => { conectandoRef.current = 0; setErro(msg); setStatus("erro"); };
+    conectandoRef.current = Date.now(); comandosRef.current = {};
     (async () => {
-      const { data, error } = await supabase.from("ha_config").select("base_url, token").eq("id", "default").maybeSingle();
+      const guardada = cfgHaRef.current;
+      if (!guardada || guardada.reler) {
+        // "*": as colunas url_local e url_externa são opcionais (sem elas, usa só o base_url).
+        const ler = supabase.from("ha_config").select("*").eq("id", "default").maybeSingle();
+        const { data, error } = await (guardada ? Promise.race([ler, esperar(4000).then(() => ({ error: { message: "demorou" } }))]) : ler);
+        if (!ativo) return;
+        // Rancho sem internet: o Supabase não responde, mas a configuração já lida ainda serve para o endereço local.
+        if (error && !guardada) { falhou("Não consegui ler a configuração: " + error.message); return; }
+        if (!error) {
+          const enderecos = listarEnderecos(data);
+          if (!enderecos.length || !data?.token) { falhou("Falta o endereço (com https) ou o token do Home Assistant no Supabase."); return; }
+          cfgHaRef.current = { token: data.token, enderecos };
+        }
+      }
+      const { token, enderecos } = cfgHaRef.current;
+      // Enquanto a pessoa não responde à pergunta do Chrome (rede local), entra pela nuvem e pergunta depois.
+      const temLocal = enderecos.length > 1 && enderecos[0].onde === "Local";
+      const perm = temLocal ? await permissaoRedeLocal() : "granted";
       if (!ativo) return;
-      if (error) { setErro("Não consegui ler a configuração: " + error.message); setStatus("erro"); return; }
-      if (!data?.base_url || !data?.token) { setErro("Falta o endereço ou o token do Home Assistant no Supabase."); setStatus("erro"); return; }
-      const wsUrl = data.base_url.replace(/^http/, "ws").replace(/\/+$/, "") + "/api/websocket";
-      baseUrlRef.current = data.base_url.replace(/\/+$/, "");
-      try { ws = new WebSocket(wsUrl); } catch (e) { setErro("Não consegui abrir a conexão: " + (e?.message || e)); setStatus("erro"); return; }
-      wsRef.current = ws;
+      const pular = temLocal && (perm === "denied" || (perm === "prompt" && !localOkRef.current));
+      let con;
+      try { con = await conectarEmOrdem(pular ? enderecos.slice(1) : enderecos, token, parar.signal); }
+      catch (e) {
+        if (!ativo) return;
+        const usada = cfgHaRef.current; cfgHaRef.current = e.tokenRecusado ? null : { ...usada, reler: true }; // a próxima tentativa relê endereços e token
+        if (e.tokenRecusado && usada === guardada) { setTentativa((t) => t + 1); return; } // token trocado com o app aberto: busca o novo
+        falhou(e.tokenRecusado ? "O token foi recusado pelo Home Assistant. Gere um novo e atualize no Supabase."
+          : "Não consegui falar com a casa" + (temLocal ? " nem pela rede do rancho nem pela nuvem" : "") + ". Confira a internet deste aparelho; se ela estiver boa, a casa pode estar sem internet ou sem energia.");
+        return;
+      }
+      if (!ativo) { try { con.ws.close(); } catch { /* ok */ } return; }
+      ws = con.ws; wsRef.current = ws; baseUrlRef.current = con.base; conectandoRef.current = 0; setOnde(con.onde);
       const send = (o) => { const id = idRef.current++; const tipo = o.tipo; delete o.tipo; if (tipo) pend[id] = tipo; ws.send(JSON.stringify({ id, ...o })); };
       ws.onmessage = (ev) => {
         let m; try { m = JSON.parse(ev.data); } catch { return; }
-        if (m.type === "auth_required") return ws.send(JSON.stringify({ type: "auth", access_token: data.token }));
-        if (m.type === "auth_invalid") { setErro("O token foi recusado pelo Home Assistant. Gere um novo e atualize no Supabase."); setStatus("erro"); try { ws.close(); } catch { /* ok */ } return; }
-        if (m.type === "auth_ok") {
-          conectou = true;
-          // 1ª vez neste aparelho: lista completa uma vez (para saber os nomes). Depois, só os usados.
-          let temIds = false; try { temIds = !!localStorage.getItem("controleIdsHA"); } catch { /* ok */ }
-          if (!temIds) send({ tipo: "states", type: "get_states" });
-          setWsPronto((n) => n + 1);
-          return;
-        }
         if (m.type === "event" && assinaturasRef.current[m.id]) { assinaturasRef.current[m.id](m.event); return; }
         if (m.type === "pong" && pedidosRef.current[m.id]) { const resp = pedidosRef.current[m.id]; delete pedidosRef.current[m.id]; resp(m); return; }
         if (m.type === "result") {
@@ -6032,32 +6055,63 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
           if (d?.entity_id && d.new_state && acompanhar(d.entity_id, d.new_state.attributes)) setEnts((p) => ({ ...p, [d.entity_id]: { state: d.new_state.state, attributes: d.new_state.attributes || {} } }));
         }
       };
-      ws.onerror = () => { if (ativo && !conectou) { setErro("Não consegui conectar. Confira se a Nabu Casa está ligada e o token está certo."); setStatus("erro"); } };
-      // Caiu (celular dormiu, trocou de rede...): reconecta sozinho.
-      ws.onclose = () => { if (ativo && conectou) setTimeout(() => { if (ativo) setTentativa((t) => t + 1); }, 1500); };
+      // Caiu (celular dormiu, trocou de rede...): reconecta sozinho, recomeçando pelo local.
+      ws.onclose = () => { if (!ativo) return; setOnde(""); setTimeout(() => { if (ativo) setTentativa((t) => t + 1); }, 1500); };
+      // 1ª vez neste aparelho: lista completa uma vez (para saber os nomes). Depois, só os usados.
+      let temIds = false; try { temIds = !!localStorage.getItem("controleIdsHA"); } catch { /* ok */ }
+      if (!temIds) send({ tipo: "states", type: "get_states" });
+      setWsPronto((n) => n + 1);
+      if (pular && perm === "prompt") procurarLocal(); // já entrou pela nuvem: agora o Chrome pode perguntar
     })();
-    return () => { ativo = false; try { ws && ws.close(); } catch { /* ok */ } };
-  }, [tentativa, usarProxy]);
+    return () => { ativo = false; conectandoRef.current = 0; setOnde(""); parar.abort(); sondaRef.current?.abort(); try { ws && ws.close(); } catch { /* ok */ } };
+  }, [tentativa, usarProxy]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Está na nuvem: o endereço do rancho responde? Então troca. A conferência abre e fecha sem mandar o token,
+  // e a conexão boa só é trocada quando nada está em andamento (comando, pedido ou câmera ao vivo).
+  const procurarLocal = async () => {
+    const ws = wsRef.current, local = cfgHaRef.current?.enderecos.find((e) => e.onde === "Local");
+    if (!local || sondaRef.current || baseUrlRef.current === local.base) return;
+    const parar = new AbortController(); sondaRef.current = parar;
+    try {
+      if (!(await localResponde(local.base, parar.signal))) return;
+      localOkRef.current = true;
+      for (let i = 0; i < 10 && !parar.signal.aborted; i++) {
+        const ocupado = Object.keys(comandosRef.current).length || Object.keys(pedidosRef.current).length || Object.keys(assinaturasRef.current).length > 1;
+        if (!ocupado) { if (ws === wsRef.current && ws.readyState === 1) setTentativa((t) => t + 1); return; }
+        await esperar(300);
+      }
+    } finally { if (sondaRef.current === parar) sondaRef.current = null; }
+  };
 
   // Ao voltar para o app: atualiza na hora (intermediário) ou confere a conexão direta. Com o celular
   // em segundo plano a conexão pode "morrer calada" (parece aberta, mas não chega mais nada): aí o que
   // outra pessoa mudou (ex.: fechou a persiana) não aparecia. Agora: "ping" no HA; respondeu → relê
   // todos os estados; não respondeu em 4 s → reconecta. Também confere a cada 45 s com o app na tela.
   useEffect(() => {
-    const conferir = (reler) => {
+    const conferir = (reler, trocouRede) => {
       if (document.visibilityState !== "visible") return;
       if (usarProxy) { if (reler) proxyRefresh.current?.(); return; }
+      // Já está tentando os endereços: deixa terminar (a não ser que a rede tenha mudado no meio, ou travado).
+      if (conectandoRef.current && !trocouRede && Date.now() - conectandoRef.current < 50000) return;
       const ws = wsRef.current;
       if (!ws || ws.readyState > 1) { setTentativa((t) => t + 1); return; }
       if (ws.readyState !== 1) return; // ainda conectando
       pedirHA({ type: "ping" }, 4000)
-        .then(() => { if (reler) setWsPronto((n) => n + 1); })
+        .then(() => { if (reler) { setWsPronto((n) => n + 1); procurarLocal(); } })
         .catch(() => setTentativa((t) => t + 1)); // a troca de "tentativa" fecha a conexão velha e abre outra
     };
     const aoVoltar = () => conferir(true);
     document.addEventListener("visibilitychange", aoVoltar);
     const t = setInterval(() => conferir(false), 45000);
-    return () => { document.removeEventListener("visibilitychange", aoVoltar); clearInterval(t); };
+    // Trocou de rede (chegou ou saiu do rancho). O "change" também dispara quando só muda a velocidade: aí ignora.
+    const redeCel = navigator.connection; let tipoRede = redeCel?.type, tRede = null;
+    const aoTrocarRede = () => { clearTimeout(tRede); tRede = setTimeout(() => conferir(true, true), 1500); }; // dá tempo de a rede nova firmar
+    const aoMudarSinal = () => { if (redeCel.type !== tipoRede) { tipoRede = redeCel.type; if (tipoRede !== "none") aoTrocarRede(); } };
+    window.addEventListener("online", aoTrocarRede); redeCel?.addEventListener?.("change", aoMudarSinal);
+    return () => {
+      document.removeEventListener("visibilitychange", aoVoltar); clearInterval(t); clearTimeout(tRede);
+      window.removeEventListener("online", aoTrocarRede); redeCel?.removeEventListener?.("change", aoMudarSinal);
+    };
   }, [usarProxy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Só os aparelhos do app: subscribe_entities com a lista (estado inicial + mudanças) ----
@@ -6311,7 +6365,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
     if (!ws || ws.readyState !== 1) {
       setOtim((o) => { const n = { ...o }; delete n[entityId]; return n; }); // não foi: mostra o estado real
       setAviso({ erro: true, texto: status === "carregando" ? "Ainda conectando à casa… toque de novo em alguns segundos." : "A conexão com a casa caiu. Reconectando… toque de novo em alguns segundos." });
-      if (status !== "carregando" && (!ws || ws.readyState > 1)) setTentativa((t) => t + 1);
+      if (status !== "carregando" && !conectandoRef.current && (!ws || ws.readyState > 1)) setTentativa((t) => t + 1);
       return;
     }
     const idCmd = idRef.current++;
@@ -6841,7 +6895,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
             {onVoltar
               ? <button onClick={onVoltar} title="Ir para as Tarefas" aria-label="Ir para as Tarefas" style={{ background: "#ffffff22", borderRadius: 10, padding: 6, display: "flex", color: "#fff" }}><Home size={18} /></button>
               : <div style={{ background: "#ffffff22", borderRadius: 10, padding: 6, display: "flex" }}><Home size={18} /></div>}
-            <div className="flex-1 min-w-0"><div className="font-bold leading-tight truncate" style={{ fontSize: 16 }}>Controle da Casa</div><div style={{ color: "#ffffffcc", fontSize: 11.5 }} className="leading-tight truncate">{modo === "gerenciar" ? "Organizando ambientes" : "Rancho Abdalla"}</div></div>
+            <div className="flex-1 min-w-0"><div className="font-bold leading-tight truncate" style={{ fontSize: 16 }}>Controle da Casa</div><div style={{ color: "#ffffffcc", fontSize: 11.5 }} className="leading-tight truncate">{modo === "gerenciar" ? "Organizando ambientes" : "Rancho Abdalla"}{onde && ` · ${onde}`}</div></div>
             {/* Configurando: o "Pronto" fica à vista para voltar; o resto mora no menu ⋮. */}
             {modo === "gerenciar" && <button onClick={() => setModo("usar")} title="Terminar de configurar" style={{ background: "#ffffff33", borderRadius: 10, padding: "7px 11px", display: "flex", alignItems: "center", gap: 5, fontSize: 13, fontWeight: 700 }}><Check size={16} /> Pronto</button>}
             {/* TV ligada: o controle remoto fica a um toque, ao lado do tempo. */}
