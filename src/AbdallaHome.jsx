@@ -3,12 +3,13 @@ import {
   ListTodo, CalendarDays, ShoppingCart, Package, Users, PersonStanding, Plus, Check,
   Camera, Bell, X, Trash2, Pencil, Info, MapPin, Fuel, Wrench, Wine,
   ShoppingBasket, Repeat, Clock, User, RefreshCw, Star, Smartphone, Tag, Lock, Search, ArrowDownToLine, ArrowUpFromLine, Mail, LogOut, KeyRound, BarChart3, ChevronLeft, ChevronRight, UserPlus, MessageCircle, Copy, Shuffle, CheckCircle2, MoreVertical, Images, Home, Moon, Sun, Power, Layers,
-  ChevronDown, Lightbulb, Fan, Snowflake, Tv, Speaker, Volume2, VolumeX, CloudSun, CloudMoon, Cloud, Cloudy, CloudFog, CloudDrizzle, CloudRain, CloudRainWind, CloudLightning, Zap, Wind, SunMedium, Umbrella, WavesLadder, Funnel, Bubbles, Flame, Link2, Radio, SkipBack, SkipForward, Play, Pause, Droplets, Blinds, DoorOpen, DoorClosed, LockOpen, Gauge, ToyBrick, Cctv, ShieldCheck, Music, LayoutGrid, EyeOff, ArrowLeftRight, Undo2, Menu, ChevronUp, Rewind, FastForward, Thermometer, AirVent, CircleDot, Minus,
+  ChevronDown, Lightbulb, Fan, Snowflake, Tv, Speaker, Volume2, VolumeX, CloudSun, CloudMoon, Cloud, Cloudy, CloudFog, CloudDrizzle, CloudRain, CloudRainWind, CloudLightning, Zap, Wind, SunMedium, Umbrella, WavesLadder, Funnel, Bubbles, Flame, Link2, Radio, SkipBack, SkipForward, Play, Pause, Droplets, Blinds, DoorOpen, DoorClosed, LockOpen, Gauge, ToyBrick, Cctv, ShieldCheck, Music, LayoutGrid, EyeOff, ArrowLeftRight, Undo2, Menu, ChevronUp, Rewind, FastForward, Thermometer, AirVent, CircleDot, Minus, WifiOff,
   Bot, LampDesk, MonitorUp, Sofa, BedDouble, Bath, CookingPot, Refrigerator, WashingMachine, Armchair, Warehouse, Trees, Briefcase,
 } from "lucide-react";
 import QRCode from "qrcode";
-import { supabase } from "./supabaseClient";
+import { supabase, sessaoGuardada, apagarSessaoGuardada } from "./supabaseClient";
 import { listarEnderecos, conectarEmOrdem, permissaoRedeLocal, localResponde } from "./conexaoHA.js";
+import { podeSemInternet, lerCopia, ligarCopia, desligarCopia, atualizarCopia, perfilConfirmado, contaEntrou, limparAparelho, validaAte } from "./semInternet.js";
 import PainelInfantil from "./PainelInfantil.jsx"; // modelo infantil do Controle ("Castelo Encantado")
 import CATALOGO_LAB from "./catalogoLab.json"; // aparelhos do painel LAB do Home Assistant (lista revisada)
 
@@ -298,9 +299,14 @@ if (LINK_SENHA_VENCIDO) history.replaceState(null, "", window.location.pathname 
 export default function App() {
   // --- Autenticação ---
   const [trocandoSenha, setTrocandoSenha] = useState(LINK_SENHA);
-  const [session, setSession] = useState(undefined); // undefined = carregando; null = deslogado
+  // Quem ligou "Usar sem internet neste celular" abre na hora com a cópia guardada; a conferência vem por trás.
+  const [copiaInicial] = useState(() => {
+    const s = LINK_SENHA ? null : sessaoGuardada();
+    return s ? { session: s, perfil: lerCopia(s.user.id)?.perfil } : {};
+  });
+  const [session, setSession] = useState(copiaInicial.perfil ? copiaInicial.session : undefined); // undefined = carregando; null = deslogado
   const [logandoQR, setLogandoQR] = useState(() => /[#&]v=/.test((typeof window !== "undefined" && window.location.hash) || ""));
-  const [perfil, setPerfil] = useState(undefined);   // undefined = carregando; "removido" = sem acesso; objeto = ok
+  const [perfil, setPerfil] = useState(copiaInicial.perfil);   // undefined = carregando; "removido" = sem acesso; objeto = ok
 
   // --- Dados ---
   const [carregado, setCarregado] = useState(false);
@@ -318,6 +324,11 @@ export default function App() {
   const [infoAberto, setInfoAberto] = useState(false);
   const [menuAberto, setMenuAberto] = useState(false);
   const [temAtualizacao, setTemAtualizacao] = useState(false);
+  const [semNet, setSemNet] = useState(false); // sem internet (o endereço do app não responde)
+  const [falhaAcesso, setFalhaAcesso] = useState(false); // tem internet, mas o servidor não confirmou o perfil
+  const semNetRef = useRef(false); semNetRef.current = semNet;
+  // Gravações: sem internet avisa e não faz nada (nunca finge que salvou).
+  const semNetAviso = () => { if (semNetRef.current) showToast("Sem internet: não foi salvo"); return semNetRef.current; };
   const [tema, setTema] = useState(() => (typeof document !== "undefined" && document.documentElement.dataset.theme === "dark") ? "dark" : "light");
   const alternarTema = () => { const novo = tema === "dark" ? "light" : "dark"; aplicarTema(novo); setTema(novo); };
   const [rota, setRota] = useState(() => (window.location.hash || "").replace(/^#/, ""));
@@ -338,6 +349,19 @@ export default function App() {
   const souVisitante = eu?.papel === "visitante";
   const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(null), 2600); };
 
+  // Só com resposta do servidor (falha de rede não passa por aqui). null = sem perfil.
+  const confirmarPerfil = useCallback((id, pf) => {
+    perfilConfirmado(id, pf);
+    setFalhaAcesso(false);
+    setPerfil(!pf || pf.ativo === false ? "removido" : pf.papel === "visitante" && pf.expiraEm && Date.now() > pf.expiraEm ? "expirado" : pf);
+  }, []);
+  const carregarPerfil = useCallback(async () => {
+    const id = meIdRef.current; if (!id) return;
+    const { data, error } = await supabase.from("perfis").select("*").eq("id", id).maybeSingle();
+    if (meIdRef.current !== id) return;
+    if (error) setFalhaAcesso(true); else confirmarPerfil(id, data ? mapPerfil(data) : null);
+  }, [confirmarPerfil]);
+
   // ---------- Recarregadores (usados no primeiro load e no realtime) ----------
   const reloadPerfis = useCallback(async () => {
     const { data, error } = await supabase.from("perfis").select("*").order("nome");
@@ -345,10 +369,8 @@ export default function App() {
     const lista = (data || []).map(mapPerfil);
     setUsers(lista);
     // Se o meu próprio perfil sumiu ou foi desativado, cai para "Acesso removido".
-    const meu = lista.find((u) => u.id === meIdRef.current);
-    if (meIdRef.current && (!meu || meu.ativo === false)) setPerfil("removido");
-    else if (meu) setPerfil(meu.papel === "visitante" && meu.expiraEm && Date.now() > meu.expiraEm ? "expirado" : meu);
-  }, []);
+    if (meIdRef.current) confirmarPerfil(meIdRef.current, lista.find((u) => u.id === meIdRef.current) || null);
+  }, [confirmarPerfil]);
 
   const reloadProdutos = useCallback(async () => {
     const { data, error } = await supabase.from("produtos").select("*").order("nome");
@@ -374,8 +396,9 @@ export default function App() {
       supabase.from("compra_itens").select("*"),
       supabase.from("conclusoes").select("*"),
     ]);
-    if (a.error) return;
+    if (a.error || b.error || c.error) return false;
     setTasks(buildTarefas(a.data, b.data, c.data));
+    return true;
   }, []);
 
   // Evita "tempestade" de recargas quando chegam muitos eventos juntos (ex.: seed).
@@ -386,8 +409,15 @@ export default function App() {
 
   // ---------- Sessão de login ----------
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session ?? null));
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s ?? null));
+    const receber = (s, evento) => {
+      if (s) { setSession(s); return; }
+      // Sem rede para renovar, o Supabase também responde "sem sessão", mas o login continua guardado:
+      // não desloga. Recusa de verdade (ou "Sair") apaga o login e chega como SIGNED_OUT.
+      if (evento !== "SIGNED_OUT" && sessaoGuardada()) return;
+      limparAparelho(); setSession(null);
+    };
+    supabase.auth.getSession().then(({ data }) => receber(data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((evento, s) => receber(s, evento));
     return () => sub.subscription.unsubscribe();
   }, []);
 
@@ -420,13 +450,27 @@ export default function App() {
   useEffect(() => {
     if (session === undefined) return;
     if (!session) { setPerfil(null); meIdRef.current = null; setCarregado(false); return; }
-    meIdRef.current = session.user.id;
-    (async () => {
-      const { data } = await supabase.from("perfis").select("*").eq("id", session.user.id).maybeSingle();
-      if (!data || data.ativo === false) setPerfil("removido");
-      else { const pf = mapPerfil(data); if (pf.papel === "visitante" && pf.expiraEm && Date.now() > pf.expiraEm) setPerfil("expirado"); else setPerfil(pf); }
-    })();
-  }, [session]);
+    const id = session.user.id;
+    contaEntrou(id);
+    if (meIdRef.current && meIdRef.current !== id) { setPerfil(undefined); setCarregado(false); } // trocou de conta
+    meIdRef.current = id;
+    carregarPerfil();
+  }, [session, carregarPerfil]);
+  useEffect(() => { // o servidor não confirmou: tenta de novo de tempos em tempos
+    if (!falhaAcesso) return;
+    const t = setInterval(carregarPerfil, 15000);
+    return () => clearInterval(t);
+  }, [falhaAcesso, carregarPerfil]);
+  // A internet voltou: confere o acesso e atualiza o que está na tela.
+  const estavaSemNet = useRef(false);
+  useEffect(() => {
+    const voltou = estavaSemNet.current && !semNet; estavaSemNet.current = semNet;
+    if (!voltou) return;
+    // Parado na tela "Sem internet": recomeça (o Supabase demora mais de 1 min para tentar o login de novo sozinho).
+    if (session === undefined || perfil === undefined || (!carregado && window.location.hash !== "#controle" && !souCrianca && !souVisitante)) { window.location.reload(); return; }
+    carregarPerfil();
+    if (carregado) { reloadPerfis(); reloadProdutos(); reloadEstoque(); reloadMovs(); reloadTarefas(); }
+  }, [semNet]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---------- Primeiro carregamento dos dados + Realtime ----------
   useEffect(() => {
@@ -436,14 +480,18 @@ export default function App() {
     (async () => {
       // Semeia a base de produtos apenas se a tabela estiver vazia.
       if (!seedRef.current) {
-        seedRef.current = true;
-        const { count } = await supabase.from("produtos").select("id", { count: "exact", head: true });
-        if ((count || 0) === 0) {
+        const { count, error } = await supabase.from("produtos").select("id", { count: "exact", head: true });
+        seedRef.current = !error;
+        if (!error && (count || 0) === 0) { // falha de rede não é "tabela vazia"
           await supabase.from("produtos").insert(produtosSeed());
         }
       }
-      await Promise.all([reloadPerfis(), reloadProdutos(), reloadEstoque(), reloadMovs(), reloadTarefas()]);
-      if (vivo) setCarregado(true);
+      while (vivo) {
+        const ok = (await Promise.all([reloadTarefas(), reloadPerfis(), reloadProdutos(), reloadEstoque(), reloadMovs()]))[0];
+        if (!vivo) return;
+        if (ok) { setCarregado(true); return; }
+        await esperar(10000); // sem rede: não mostra lista vazia como se fosse a verdadeira
+      }
     })();
 
     const ch = supabase.channel("rancho-abdalla")
@@ -462,7 +510,13 @@ export default function App() {
 
   // "local": sai só deste aparelho. O padrão ("global") derrubava a mesma conta em todos
   // os outros celulares — ex.: o QR do visitante aberto em dois aparelhos.
-  const sair = async () => { await supabase.auth.signOut({ scope: "local" }); setPerfil(null); };
+  const sair = async () => {
+    limparAparelho();
+    await Promise.race([supabase.auth.signOut({ scope: "local" }), esperar(semNet ? 300 : 4000)]);
+    // Sem internet o Supabase não conclui a saída: apaga o login daqui e recomeça.
+    if (sessaoGuardada()) { apagarSessaoGuardada(); window.location.reload(); return; }
+    setPerfil(null);
+  };
 
   // Visitante: se o prazo vencer com o app aberto, bloqueia na hora.
   useEffect(() => {
@@ -513,23 +567,28 @@ export default function App() {
   // ---------- Aviso de nova versão ----------
   // Confere o version.json publicado; se o número for diferente do que está
   // rodando, mostra a barra "Atualizar" (ao entrar, ao voltar ao app e de tempos
-  // em tempos). Não roda em desenvolvimento (sem version.json).
+  // em tempos). Não roda em desenvolvimento (sem version.json). Também serve para
+  // saber se há internet: se o endereço do app não responde, está sem.
   useEffect(() => {
     if (APP_BUILD === "dev") return;
-    let vivo = true;
+    let vivo = true, relogio, vez = 0;
     const conferir = async () => {
+      clearTimeout(relogio); const minha = ++vez;
+      let semRede = false;
       try {
-        const r = await fetch(import.meta.env.BASE_URL + "version.json?ts=" + Date.now(), { cache: "no-store" });
-        if (!r.ok) return;
-        const j = await r.json();
+        const r = await fetch(import.meta.env.BASE_URL + "version.json?ts=" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout?.(5000) });
+        const j = r.ok ? await r.json() : null;
         if (vivo && j?.id && j.id !== APP_BUILD) setTemAtualizacao(true);
-      } catch { /* sem rede: tenta na próxima */ }
+      } catch { semRede = true; }
+      if (!vivo || minha !== vez) return; // só vale a conferência mais recente
+      setSemNet(semRede);
+      relogio = setTimeout(conferir, semRede ? 15000 : 5 * 60 * 1000);
     };
     conferir();
-    const iv = setInterval(conferir, 5 * 60 * 1000);
     const aoVoltar = () => { if (document.visibilityState === "visible") conferir(); };
     document.addEventListener("visibilitychange", aoVoltar);
-    return () => { vivo = false; clearInterval(iv); document.removeEventListener("visibilitychange", aoVoltar); };
+    window.addEventListener("online", conferir); window.addEventListener("offline", conferir);
+    return () => { vivo = false; clearTimeout(relogio); document.removeEventListener("visibilitychange", aoVoltar); window.removeEventListener("online", conferir); window.removeEventListener("offline", conferir); };
   }, []);
 
   // Família (quem tem o Controle e não é colaborador): o app abre direto no Controle da Casa.
@@ -541,7 +600,7 @@ export default function App() {
   }, [eu]);
 
   const atualizarAgora = async () => {
-    try { if ("caches" in window) { const ks = await caches.keys(); await Promise.all(ks.map((k) => caches.delete(k))); } } catch { /* ok */ }
+    // A versão guardada para abrir sem internet fica até o service worker novo terminar de baixar a dele.
     try { const reg = await navigator.serviceWorker?.getRegistration(); if (reg) await reg.update(); } catch { /* ok */ }
     // Recarrega furando o cache do navegador (URL única).
     window.location.href = import.meta.env.BASE_URL + "?v=" + Date.now() + window.location.hash;
@@ -549,6 +608,7 @@ export default function App() {
 
   // ---------- Mutações (gravam no Supabase; o realtime propaga aos outros) ----------
   async function salvarTarefa(dados) {
+    if (semNetAviso()) return;
     const row = tarefaRow(dados);
     if (dados.id) {
       const { error } = await supabase.from("tarefas").update(row).eq("id", dados.id);
@@ -575,6 +635,7 @@ export default function App() {
   }
 
   async function concluirTarefa(t, fotoUrl) {
+    if (semNetAviso()) return;
     const iso = hojeISO();
     const { error } = t.tipo === "unica"
       ? await supabase.from("tarefas").update({ status: "concluida", concluida_em: new Date().toISOString(), foto_conclusao_url: fotoUrl || t.fotoConclusaoUrl || null, concluida_por_id: euId }).eq("id", t.id)
@@ -588,8 +649,7 @@ export default function App() {
       const { data: reserva, error: eRes } = await supabase.from("tarefas").update({ estoque_aplicado: true }).eq("id", t.id).or("estoque_aplicado.is.null,estoque_aplicado.eq.false").select("id");
       if (eRes) showToast("Compra concluída, mas não consegui lançar no estoque: " + eRes.message);
       else if (reserva && reserva.length) {
-        await aplicarMovimentos(itensC.map((it) => ({ produtoId: it.produtoId, quantidade: it.quantidade })), "entrada", "compra");
-        showToast(itensC.length === 1 ? "Compra concluída • item no estoque" : `Compra concluída • ${itensC.length} itens no estoque`);
+        if (await aplicarMovimentos(itensC.map((it) => ({ produtoId: it.produtoId, quantidade: it.quantidade })), "entrada", "compra")) showToast(itensC.length === 1 ? "Compra concluída • item no estoque" : `Compra concluída • ${itensC.length} itens no estoque`);
       } else {
         showToast("Compra concluída (já estava no estoque)");
       }
@@ -601,6 +661,7 @@ export default function App() {
   }
 
   async function reabrir(t) {
+    if (semNetAviso()) return;
     const iso = hojeISO();
     const { error } = t.tipo === "unica"
       ? await supabase.from("tarefas").update({ status: "pendente", concluida_em: null, concluida_por_id: null }).eq("id", t.id)
@@ -610,6 +671,7 @@ export default function App() {
   }
 
   async function excluirTarefa(id) {
+    if (semNetAviso()) return;
     await supabase.from("compra_itens").delete().eq("tarefa_id", id);
     await supabase.from("conclusoes").delete().eq("tarefa_id", id);
     const { error } = await supabase.from("tarefas").delete().eq("id", id);
@@ -618,6 +680,7 @@ export default function App() {
   }
 
   async function trocarResponsavel(t, novoId) {
+    if (semNetAviso()) return;
     const { error } = await supabase.from("tarefas").update({ responsavel_id: novoId || null }).eq("id", t.id);
     reloadTarefas();
     showToast(error ? "Não consegui trocar: " + error.message : "Responsável alterado");
@@ -628,27 +691,29 @@ export default function App() {
   // existir no banco, usa o cálculo antigo aqui no app.
   async function aplicarMovimento(produtoId, tipo, quantidade, origem) {
     const qtd = Math.abs(parseFloat(quantidade) || 0);
-    if (!produtoId || qtd <= 0) return;
-    await aplicarMovimentos([{ produtoId, quantidade: qtd }], tipo, origem);
+    if (!produtoId || qtd <= 0) return false;
+    return aplicarMovimentos([{ produtoId, quantidade: qtd }], tipo, origem);
   }
 
   async function aplicarMovimentos(lista, tipo, origem) {
     const validos = (lista || []).filter((m) => m.produtoId && (parseFloat(m.quantidade) || 0) > 0);
-    if (!validos.length) return;
-    let semFuncao = false;
+    if (!validos.length || semNetAviso()) return false; // true = gravou tudo
+    let semFuncao = false, ok = true;
     for (const m of validos) {
       const { error } = await supabase.rpc("mover_estoque", { p_produto: m.produtoId, p_tipo: tipo, p_qtd: Math.abs(parseFloat(m.quantidade)), p_origem: origem || "manual" });
       if (error?.code === "PGRST202") { semFuncao = true; break; } // função ainda não criada no banco
-      if (error) { showToast("Não consegui atualizar o estoque: " + error.message); break; }
+      if (error) { showToast("Não consegui atualizar o estoque: " + error.message); ok = false; break; }
     }
-    if (semFuncao) await aplicarMovimentosNoApp(validos, tipo, origem);
+    if (semFuncao) ok = await aplicarMovimentosNoApp(validos, tipo, origem);
     reloadEstoque(); reloadMovs();
+    return ok;
   }
 
   // Cálculo antigo (lê, soma e grava) — só usado enquanto "mover_estoque" não existir.
   async function aplicarMovimentosNoApp(validos, tipo, origem) {
     const ids = [...new Set(validos.map((m) => m.produtoId))];
-    const { data } = await supabase.from("estoque").select("produto_id, quantidade").in("produto_id", ids);
+    const { data, error: eLer } = await supabase.from("estoque").select("produto_id, quantidade").in("produto_id", ids);
+    if (eLer) { showToast("Não consegui atualizar o estoque: " + eLer.message); return false; } // sem ler, a conta sairia do zero
     const cur = {}; (data || []).forEach((r) => { cur[r.produto_id] = Number(r.quantidade) || 0; });
     const ups = {}; const novasMovs = [];
     validos.forEach((m) => {
@@ -658,33 +723,38 @@ export default function App() {
       novasMovs.push({ produto_id: m.produtoId, tipo, qtd, origem: origem || "manual", user_id: euId });
     });
     const { error } = await supabase.from("estoque").upsert(Object.entries(ups).map(([produto_id, quantidade]) => ({ produto_id, quantidade })), { onConflict: "produto_id" });
-    if (error) { showToast("Não consegui atualizar o estoque: " + error.message); return; }
+    if (error) { showToast("Não consegui atualizar o estoque: " + error.message); return false; }
     if (novasMovs.length) await supabase.from("movimentacoes").insert(novasMovs);
+    return true;
   }
 
   function saidaRapida(p) {
     Dialog.prompt({ titulo: "Registrar saída", mensagem: "Quanto saiu de " + p.nome + "? (" + p.unidade + ")", valor: "", inputType: "number", okLabel: "Registrar saída" }).then((v) => {
       const q = parseFloat(v);
-      if (v !== null && v !== "" && q > 0) { aplicarMovimento(p.id, "saida", q, "manual"); showToast("Saída: " + q + " " + p.unidade + " de " + p.nome); }
+      if (v !== null && v !== "" && q > 0) aplicarMovimento(p.id, "saida", q, "manual").then((ok) => { if (ok) showToast("Saída: " + q + " " + p.unidade + " de " + p.nome); });
     });
   }
 
   async function cadastrarProduto(p) {
+    if (semNetAviso()) return null;
     const { data, error } = await supabase.from("produtos").insert({ nome: p.nome, categoria: p.categoria, subcategoria: p.subcategoria || "", unidade: p.unidade }).select().single();
     if (error || !data) { showToast("Erro ao cadastrar produto"); return null; }
     reloadProdutos();
     return mapProduto(data);
   }
   async function removerProduto(id) {
+    if (semNetAviso()) return;
     await supabase.from("estoque").delete().eq("produto_id", id);
     await supabase.from("produtos").delete().eq("id", id);
     reloadProdutos(); reloadEstoque();
   }
   async function renomearProduto(id, nome) {
+    if (semNetAviso()) return;
     await supabase.from("produtos").update({ nome }).eq("id", id);
     reloadProdutos();
   }
   async function ajustarEstoque(produtoId, valor) {
+    if (semNetAviso()) return;
     await supabase.from("estoque").upsert({ produto_id: produtoId, quantidade: Math.max(0, valor) }, { onConflict: "produto_id" });
     reloadEstoque();
   }
@@ -701,24 +771,25 @@ export default function App() {
 
   // ---------- Telas de porta de entrada ----------
   if (session && trocandoSenha) return <TrocarSenhaScreen onPronto={() => setTrocandoSenha(false)} />;
-  if (session === undefined || perfil === undefined) return <TelaCarregando />;
+  const semServidor = semNet || falhaAcesso;
+  if (session === undefined || perfil === undefined) return semServidor ? <TelaSemInternet semNet={semNet} /> : <TelaCarregando />;
   if (!session) return logandoQR ? <TelaCarregando /> : (<><LoginScreen /><InstalarPrompt /><DialogHost /></>);
   if (perfil === "removido") return (<><AcessoRemovido onSair={sair} /><DialogHost /></>);
   if (perfil === "expirado") return (<><AcessoExpirado onSair={sair} /><DialogHost /></>);
   // Criança e visitante: só o Controle da Casa, sem o app de tarefas (nem carregam os dados dele).
   if (souCrianca || souVisitante) {
-    return (<><ControleApp eu={eu} onSair={sair} />{barraAtualizar(16)}</>);
+    return (<><ControleApp eu={eu} semNet={semNet} onSair={sair} />{barraAtualizar(16)}</>);
   }
-  if (!carregado) return <TelaCarregando />;
-
   // App separado de Controle da Casa (mesmo login), aberto por #controle.
   if (rota === "controle") {
     return (<>{barraAtualizar(16)}{(eu?.podeControle || eu?.podeGerirControle)
-      ? <ControleApp eu={eu} onVoltar={() => { window.location.hash = ""; }} onSair={sair}
+      ? <ControleApp eu={eu} semNet={semNet} onVoltar={() => { window.location.hash = ""; }} onSair={sair}
           onEquipe={souAdmin || eu?.podeGerarVisitante ? () => { setAba("equipe"); window.location.hash = ""; } : null}
           onSobre={souAdmin ? () => { setInfoAberto(true); window.location.hash = ""; } : null} />
       : <ControleSemAcesso onVoltar={() => { window.location.hash = ""; }} />}</>);
   }
+
+  if (!carregado) return semServidor ? <TelaSemInternet semNet={semNet} onControle={eu?.podeControle || eu?.podeGerirControle ? () => { window.location.hash = "controle"; } : null} /> : <TelaCarregando />;
 
   const ABAS = [
     { id: "tarefas", nome: "Tarefas", icon: ListTodo },
@@ -759,6 +830,11 @@ export default function App() {
           </div>
         </header>
 
+        {semNet && (
+          <div role="status" className="mx-3 mt-3 p-3 flex items-center gap-2 text-sm" style={{ background: C.ambarClaro, border: `1px solid ${alfa(C.ambar, 33)}`, borderRadius: 12 }}>
+            <WifiOff size={18} style={{ color: C.ambar, flexShrink: 0 }} /><div><b>Sem internet.</b> A lista pode estar desatualizada e nada novo será salvo até ela voltar.</div>
+          </div>
+        )}
         {avisos.length > 0 && (
           <div className="px-3 pt-3">
             {avisos.map((a) => (
@@ -804,9 +880,9 @@ export default function App() {
         {modal?.tipo === "concluir" && <ConcluirModal {...{ task: modal.task, produtos, showToast, onFechar: () => setModal(null), onConfirmar: (fotoUrl) => { concluirTarefa(modal.task, fotoUrl); setModal(null); } }} />}
         {infoAberto && <InfoModal onFechar={() => setInfoAberto(false)} />}
         {produtosAberto && <ProdutosModal {...{ produtos, onCadastrar: cadastrarProduto, onRemover: removerProduto, onRenomear: renomearProduto, onFechar: () => setProdutosAberto(false) }} />}
-        {modal?.tipo === "movimento" && <MovimentoModal {...{ tipo: modal.mov, produtos, estoque, onFechar: () => setModal(null), onAplicar: (lista) => { aplicarMovimentos(lista, modal.mov, "manual"); showToast((modal.mov === "saida" ? "Saída" : "Entrada") + " registrada (" + lista.length + (lista.length === 1 ? " item" : " itens") + ")"); setModal(null); } }} />}
+        {modal?.tipo === "movimento" && <MovimentoModal {...{ tipo: modal.mov, produtos, estoque, onFechar: () => setModal(null), onAplicar: async (lista) => { if (!(await aplicarMovimentos(lista, modal.mov, "manual"))) return; showToast((modal.mov === "saida" ? "Saída" : "Entrada") + " registrada (" + lista.length + (lista.length === 1 ? " item" : " itens") + ")"); setModal(null); } }} />}
 
-        {toast && <div style={{ position: "fixed", bottom: 96, left: "50%", transform: "translateX(-50%)", background: C.terra, color: "#fff", padding: "10px 18px", borderRadius: 999, fontSize: 14, fontWeight: 600, zIndex: 60, boxShadow: "0 4px 14px #0003", whiteSpace: "nowrap" }}>{toast}</div>}
+        {toast && <div style={{ position: "fixed", bottom: 96, left: "50%", transform: "translateX(-50%)", background: C.terra, color: C.card, padding: "10px 18px", borderRadius: 999, fontSize: 14, fontWeight: 600, zIndex: 60, boxShadow: "0 4px 14px #0003", whiteSpace: "nowrap" }}>{toast}</div>}
         {barraAtualizar(74)}
         <InstalarPrompt />
         <DialogHost />
@@ -818,6 +894,23 @@ export default function App() {
 /* ===================== TELAS DE ENTRADA ===================== */
 function TelaCarregando() {
   return (<div style={{ background: C.bg, color: C.terra, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "system-ui, sans-serif" }}><div className="text-center"><div style={{ color: C.pasto }} className="font-bold text-2xl">Abdalla Home</div><div style={{ color: C.cinza }} className="text-sm mt-1">Carregando…</div></div></div>);
+}
+
+// Não deu para falar com o servidor. Não é "sem acesso": o login continua guardado neste aparelho.
+function TelaSemInternet({ semNet, onControle }) {
+  return (
+    <div style={{ background: C.bg, minHeight: "100vh", fontFamily: "system-ui, sans-serif", color: C.terra, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+      <div className="mx-auto w-full px-5 text-center" style={{ maxWidth: 400 }}>
+        <div style={{ background: C.ambarClaro, borderRadius: 18, width: 66, height: 66, display: "inline-flex", alignItems: "center", justifyContent: "center", marginBottom: 16 }}><WifiOff size={30} style={{ color: C.ambar }} /></div>
+        <div className="font-bold text-2xl">{semNet ? "Sem internet" : "O servidor não respondeu"}</div>
+        <div style={{ color: C.cinza }} className="text-sm mt-2 px-2">{onControle
+          ? "Tarefas, compras e estoque precisam de internet. O Controle da Casa você pode tentar abrir pelo Wi-Fi do rancho."
+          : "Seu login continua guardado e o app tenta de novo sozinho. Para abrir o Controle sem internet, é preciso ligar antes, com internet, a opção \"Usar sem internet\" no menu ⋮ do Controle (só para a família)."}</div>
+        {onControle && <button onClick={onControle} style={{ marginTop: 22, width: "100%", background: C.pasto, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 700, fontSize: 16 }}>Abrir o Controle da Casa</button>}
+        <button onClick={() => window.location.reload()} style={{ marginTop: 10, width: "100%", color: C.pasto, padding: 14, fontWeight: 700, fontSize: 15 }}>Tentar de novo</button>
+      </div>
+    </div>
+  );
 }
 
 function LoginScreen() {
@@ -843,7 +936,7 @@ function LoginScreen() {
     if (!email.trim() || !senha) return;
     setEntrando(true); setErro("");
     const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password: senha });
-    if (error) setErro(/invalid login/i.test(error.message) ? "E-mail ou senha incorretos." : "Não foi possível entrar: " + error.message);
+    if (error) setErro(/invalid login/i.test(error.message) ? "E-mail ou senha incorretos." : error.status === 0 || !navigator.onLine ? "Sem internet. Para entrar na conta é preciso estar conectado." : "Não foi possível entrar: " + error.message);
     setEntrando(false);
   };
   return (
@@ -5761,7 +5854,57 @@ function MenuPainelSheet({ alvo, comodos, onAcao, onFechar }) {
   );
 }
 
-function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
+// Linha da ha_config (do Supabase ou da cópia do aparelho) -> o que a conexão usa. null = incompleta.
+function montarCfgHA(linha) {
+  const enderecos = listarEnderecos(linha);
+  if (!linha?.token || !enderecos.length) return null;
+  const { token, base_url, url_local, url_externa } = linha;
+  return { token, enderecos, bruto: { token, base_url, url_local, url_externa } };
+}
+
+// Liga e desliga "Usar sem internet neste celular" e mostra se está tudo pronto para isso.
+function SemInternetModal({ copia, pronto, onMudar, onFechar }) {
+  const [app, setApp] = useState(null), [rede, setRede] = useState(null);
+  useEffect(() => {
+    let vivo = true;
+    const ver = async () => {
+      const a = !!(await window.caches?.match(new URL("index.html", document.baseURI).href).catch(() => null));
+      const p = await permissaoRedeLocal();
+      if (vivo) { setApp(a); setRede(p); }
+    };
+    ver(); const t = setInterval(ver, 2000);
+    return () => { vivo = false; clearInterval(t); };
+  }, []);
+  const linha = (ok, texto) => (
+    <div className="flex items-start gap-2 text-sm" style={{ padding: "7px 0" }}>
+      {ok ? <CheckCircle2 size={18} style={{ color: C.pasto, flexShrink: 0 }} /> : <Clock size={18} style={{ color: C.ambar, flexShrink: 0 }} />}<div>{texto}</div>
+    </div>
+  );
+  return (
+    <Sheet titulo="Usar sem internet" onFechar={onFechar}>
+      <div className="flex items-center gap-3" style={{ background: C.card, border: `1px solid ${C.linha}`, borderRadius: 14, padding: 14 }}>
+        <div className="flex-1"><div className="font-bold">Neste celular</div><div className="text-sm" style={{ color: C.cinza }}>Abre o Controle e comanda a casa pelo Wi-Fi do rancho, mesmo com a internet fora.</div></div>
+        <button role="switch" aria-checked={!!copia} aria-label="Usar sem internet neste celular" disabled={!copia && !pronto} onClick={() => onMudar(!copia)}
+          style={{ width: 52, height: 30, borderRadius: 999, background: copia ? C.pasto : C.cinzaClaro, position: "relative", flexShrink: 0, opacity: !copia && !pronto ? 0.5 : 1 }}>
+          <span style={{ position: "absolute", top: 3, left: copia ? 25 : 3, width: 24, height: 24, borderRadius: 999, background: "#fff" }} /></button>
+      </div>
+      {!copia && !pronto && <div className="text-sm mt-2" style={{ color: C.ambarTexto }}>Para ligar, é preciso estar com internet e conectado à casa.</div>}
+      {copia && <div className="mt-2">
+        {linha(app, app ? "App guardado neste celular." : "O app ainda não terminou de se guardar. Feche e abra uma vez com internet.")}
+        {linha(rede === "granted", rede === "granted" ? "Rede local liberada." : rede === "denied" ? "Rede local bloqueada neste navegador. Libere nas configurações do site." : "No Wi-Fi do rancho, toque em Permitir quando o celular perguntar sobre a rede local.")}
+        {linha(true, `Vale até ${new Date(validaAte(copia)).toLocaleDateString("pt-BR")}. Renova sozinho sempre que o app abre com internet.`)}
+      </div>}
+      <div className="mt-3 text-sm" style={{ background: C.ambarClaro, borderRadius: 12, padding: 12, lineHeight: 1.45 }}>
+        <b>Atenção:</b> a chave da casa fica guardada neste celular. Quem usar o celular desbloqueado consegue comandar a casa. Se perder o aparelho, avise logo: a chave precisa ser trocada, porque tirar a pessoa do app não basta. Ao desligar aqui ou sair da conta, ela é apagada.
+      </div>
+    </Sheet>
+  );
+}
+
+function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, onSobre }) {
+  const [copia, setCopia] = useState(() => lerCopia(eu?.id)); // "Usar sem internet neste celular"
+  const [semNetAberto, setSemNetAberto] = useState(false);
+  const semNetRef = useRef(false); semNetRef.current = semNet;
   const [status, setStatus] = useState("carregando"); // carregando | ok | erro
   const [erro, setErro] = useState("");
   // Cards ampliados (ar/persiana). Começa vazio → ao abrir/recarregar o app, todos encolhidos.
@@ -5782,16 +5925,16 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
   const [idsHA, setIdsHA] = useState(() => { try { return JSON.parse(localStorage.getItem("controleIdsHA") || "null"); } catch { return null; } });
   const guardarIdsHA = (map) => { const ids = Object.keys(map); setIdsHA(ids); try { localStorage.setItem("controleIdsHA", JSON.stringify(ids)); localStorage.setItem("controleIdsHAem", String(Date.now())); } catch { /* ok */ } };
   const [wsPronto, setWsPronto] = useState(0); // muda a cada conexão direta autenticada (ou volta ao app)
-  const [configOk, setConfigOk] = useState(false); // aparelhos do Supabase já lidos
+  const [configOk, setConfigOk] = useState(!!copia?.config); // aparelhos do Supabase já lidos
   const [entsTodos, setEntsTodos] = useState(null); // lista completa do HA (só no Gerenciar)
   const [aviso, setAviso] = useState(null);
   // Erro some sozinho depois de 6 s (os avisos comuns já somem em 2 s).
   useEffect(() => { if (!aviso?.erro) return; const t = setTimeout(() => setAviso((a) => (a === aviso ? null : a)), 6000); return () => clearTimeout(t); }, [aviso]);
   const [avisoBateria, setAvisoBateria] = useState(null); // % da bateria da porta, quando baixa
   const [avisoAgua, setAvisoAgua] = useState(null); // % da caixa d'água, quando baixa
-  const [pavimentos, setPavimentos] = useState([]);
-  const [ambientes, setAmbientes] = useState([]);
-  const [equipamentos, setEquipamentos] = useState([]);
+  const [pavimentos, setPavimentos] = useState(copia?.config?.pavimentos || []);
+  const [ambientes, setAmbientes] = useState(copia?.config?.ambientes || []);
+  const [equipamentos, setEquipamentos] = useState(copia?.config?.equipamentos || []);
   const [sessoes, setSessoes] = useState({}); // id do cartão de som/TV -> { dono, dono_nome, participantes }
   const [usoAtivo, setUsoAtivo] = useState(false); // a tabela controle_uso existe (SQL rodado)
   const [dividir, setDividir] = useState(null); // cartão em que a pessoa tocou para dividir
@@ -5826,7 +5969,9 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
   const assinaturasRef = useRef({}); // id -> função que recebe os eventos de uma assinatura
   const comandosRef = useRef({}); // id do comando -> entity_id (para desfazer a previsão se o HA recusar)
   const baseUrlRef = useRef(""); // endereço do HA que conectou (câmeras e capas: /api/media_player_proxy/...)
-  const cfgHaRef = useRef(null); // { token, enderecos } só na memória: reconecta no Wi-Fi do rancho mesmo sem internet
+  // { token, enderecos, bruto }: na memória; com a opção "Usar sem internet" ligada, também guardado no aparelho.
+  const cfgHaRef = useRef(undefined);
+  if (cfgHaRef.current === undefined) cfgHaRef.current = montarCfgHA(copia?.ha);
   const conectandoRef = useRef(0); // hora em que começou a tentar os endereços (0 = não está tentando)
   const localOkRef = useRef(false); // o endereço local já respondeu neste aparelho (não depende mais da pergunta do Chrome)
   const sondaRef = useRef(null); // procura do local em andamento
@@ -5938,7 +6083,8 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
     if (!p.error) setPavimentos(p.data || []);
     if (!a.error) setAmbientes(a.data || []);
     if (!e.error) { setEquipamentos(e.data || []); setConfigOk(true); }
-  }, []);
+    if (!p.error && !a.error && !e.error) atualizarCopia(eu?.id, { config: { pavimentos: p.data || [], ambientes: a.data || [], equipamentos: e.data || [] } });
+  }, [eu?.id]);
 
   useEffect(() => {
     carregarConfig();
@@ -5950,6 +6096,25 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
       .subscribe();
     return () => { supabase.removeChannel(canal); };
   }, [carregarConfig]);
+
+  // Lê endereços e token no Supabase. Devolve true (ok), false (não deu para ler) ou "sem" (não há, ou perdeu a permissão).
+  const lerCfgHA = async () => {
+    // "*": as colunas url_local e url_externa são opcionais (sem elas, usa só o base_url).
+    const { data, error } = await supabase.from("ha_config").select("*").eq("id", "default").maybeSingle();
+    if (error) return false;
+    const cfg = montarCfgHA(data);
+    cfgHaRef.current = cfg; atualizarCopia(eu?.id, { ha: cfg?.bruto || null });
+    return cfg ? true : "sem";
+  };
+  // Abriu com a cópia do aparelho, ou a internet voltou: confere por trás se algo mudou.
+  const conferirRef = useRef(!!copia?.ha);
+  useEffect(() => {
+    if (semNet) { conferirRef.current = true; return; }
+    if (!conferirRef.current || usarProxy) return;
+    conferirRef.current = false;
+    carregarConfig();
+    lerCfgHA().then((ok) => { if (ok === true && !conectandoRef.current && wsRef.current?.readyState !== 1) setTentativa((t) => t + 1); }); // estava parado no erro: tenta já
+  }, [semNet, usarProxy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Conexão ao vivo com o Home Assistant (WebSocket) ----
   useEffect(() => {
@@ -5992,32 +6157,36 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
     conectandoRef.current = Date.now(); comandosRef.current = {};
     (async () => {
       const guardada = cfgHaRef.current;
-      if (!guardada || guardada.reler) {
-        // "*": as colunas url_local e url_externa são opcionais (sem elas, usa só o base_url).
-        const ler = supabase.from("ha_config").select("*").eq("id", "default").maybeSingle();
-        const { data, error } = await (guardada ? Promise.race([ler, esperar(4000).then(() => ({ error: { message: "demorou" } }))]) : ler);
+      // Com a configuração guardada (memória ou aparelho) tenta a casa já, sem esperar o Supabase.
+      if (!guardada || (guardada.reler && !semNetRef.current)) {
+        const lido = await (guardada ? Promise.race([lerCfgHA(), esperar(4000).then(() => false)]) : lerCfgHA());
         if (!ativo) return;
         // Rancho sem internet: o Supabase não responde, mas a configuração já lida ainda serve para o endereço local.
-        if (error && !guardada) { falhou("Não consegui ler a configuração: " + error.message); return; }
-        if (!error) {
-          const enderecos = listarEnderecos(data);
-          if (!enderecos.length || !data?.token) { falhou("Falta o endereço (com https) ou o token do Home Assistant no Supabase."); return; }
-          cfgHaRef.current = { token: data.token, enderecos };
-        }
+        if (lido === "sem") { falhou("Falta o endereço (com https) ou o token do Home Assistant no Supabase."); return; }
+        if (!cfgHaRef.current) { falhou(lerCopia(eu?.id) ? "A chave da casa guardada neste celular não vale mais: ela foi trocada. Abra o app uma vez com internet para receber a nova."
+          : "Sem internet para buscar a configuração da casa. Para abrir assim mesmo no Wi-Fi do rancho, ligue antes, com internet, a opção \"Usar sem internet\" no menu ⋮."); return; }
       }
-      const { token, enderecos } = cfgHaRef.current;
+      const cfg = cfgHaRef.current, { token, enderecos } = cfg;
       // Enquanto a pessoa não responde à pergunta do Chrome (rede local), entra pela nuvem e pergunta depois.
       const temLocal = enderecos.length > 1 && enderecos[0].onde === "Local";
       const perm = temLocal ? await permissaoRedeLocal() : "granted";
       if (!ativo) return;
       const pular = temLocal && (perm === "denied" || (perm === "prompt" && !localOkRef.current));
       let con;
-      try { con = await conectarEmOrdem(pular ? enderecos.slice(1) : enderecos, token, parar.signal); }
+      // Pergunta pendente: se a nuvem não atender, tenta o local assim mesmo e espera a pessoa responder.
+      const ordem = !pular ? enderecos : [...enderecos.slice(1), ...(perm === "prompt" ? [{ ...enderecos[0], limite: 60000 }] : [])];
+      if (pular && perm === "prompt" && semNetRef.current) ordem.reverse(); // sem internet a nuvem não adianta
+      try { con = await conectarEmOrdem(ordem, token, parar.signal); }
       catch (e) {
         if (!ativo) return;
-        const usada = cfgHaRef.current; cfgHaRef.current = e.tokenRecusado ? null : { ...usada, reler: true }; // a próxima tentativa relê endereços e token
-        if (e.tokenRecusado && usada === guardada) { setTentativa((t) => t + 1); return; } // token trocado com o app aberto: busca o novo
+        if (!e.tokenRecusado) cfgHaRef.current = { ...cfgHaRef.current, reler: true }; // a próxima tentativa relê endereços e token
+        else {
+          if (cfgHaRef.current === cfg) { cfgHaRef.current = null; atualizarCopia(eu?.id, { ha: null }); } // a conferência por trás pode já ter trazido o novo
+          if (cfg === guardada) { setTentativa((t) => t + 1); return; } // token trocado: busca o novo
+        }
         falhou(e.tokenRecusado ? "O token foi recusado pelo Home Assistant. Gere um novo e atualize no Supabase."
+          : semNetRef.current ? (perm === "denied" ? "Sem internet, e este aparelho não tem permissão para a rede local. Libere em: configurações do site > Rede local."
+            : "Sem internet, e a casa não respondeu pela rede do rancho. Confira se está no Wi-Fi do rancho, com os dados móveis desligados.")
           : "Não consegui falar com a casa" + (temLocal ? " nem pela rede do rancho nem pela nuvem" : "") + ". Confira a internet deste aparelho; se ela estiver boa, a casa pode estar sem internet ou sem energia.");
         return;
       }
@@ -6864,6 +7033,13 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
             <button onClick={() => setAvisoBateria(null)} style={{ width: "100%", background: C.pasto, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 700, fontSize: 16 }}>Entendi</button>
           </Sheet>
         )}
+        {semNetAberto && <SemInternetModal copia={copia} pronto={!semNet && status === "ok" && configOk && !!cfgHaRef.current} onFechar={() => setSemNetAberto(false)}
+          onMudar={(ligar) => {
+            if (!ligar) desligarCopia();
+            else if (!ligarCopia(eu, { config: { pavimentos, ambientes, equipamentos }, ha: cfgHaRef.current.bruto })) { setAviso({ erro: true, texto: "Não consegui guardar neste celular (sem espaço?)." }); return; }
+            else { navigator.storage?.persist?.(); procurarLocal(); } // pede para o navegador não apagar, e já pergunta da rede local
+            setCopia(lerCopia(eu.id));
+          }} />}
         {robosAberto && <RobosModal ents={entsVis} enviar={enviar} onFechar={() => setRobosAberto(false)} />}
         {!usarProxy && status === "ok" && !robosAberto && (() => {
           const novos = alertasRobos(ents).filter((a) => !robosVistos.includes(`${a.id}@${a.mudou}`));
@@ -6895,7 +7071,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
             {onVoltar
               ? <button onClick={onVoltar} title="Ir para as Tarefas" aria-label="Ir para as Tarefas" style={{ background: "#ffffff22", borderRadius: 10, padding: 6, display: "flex", color: "#fff" }}><Home size={18} /></button>
               : <div style={{ background: "#ffffff22", borderRadius: 10, padding: 6, display: "flex" }}><Home size={18} /></div>}
-            <div className="flex-1 min-w-0"><div className="font-bold leading-tight truncate" style={{ fontSize: 16 }}>Controle da Casa</div><div style={{ color: "#ffffffcc", fontSize: 11.5 }} className="leading-tight truncate">{modo === "gerenciar" ? "Organizando ambientes" : "Rancho Abdalla"}{onde && ` · ${onde}`}</div></div>
+            <div className="flex-1 min-w-0"><div className="font-bold leading-tight truncate" style={{ fontSize: 16 }}>Controle da Casa</div><div style={{ color: "#ffffffcc", fontSize: 11.5 }} className="leading-tight truncate">{modo === "gerenciar" ? "Organizando ambientes" : "Rancho Abdalla"}{onde ? ` · ${onde}${semNet && onde === "Local" ? ", sem internet" : ""}` : semNet ? " · Sem internet" : ""}</div></div>
             {/* Configurando: o "Pronto" fica à vista para voltar; o resto mora no menu ⋮. */}
             {modo === "gerenciar" && <button onClick={() => setModo("usar")} title="Terminar de configurar" style={{ background: "#ffffff33", borderRadius: 10, padding: "7px 11px", display: "flex", alignItems: "center", gap: 5, fontSize: 13, fontWeight: 700 }}><Check size={16} /> Pronto</button>}
             {/* TV ligada: o controle remoto fica a um toque, ao lado do tempo. */}
@@ -6923,6 +7099,7 @@ function ControleApp({ eu, onVoltar, onSair, onEquipe, onSobre }) {
                 ...(souGestor && modo === "usar" ? [{ key: "config", icon: Wrench, cor: C.pasto, txt: "Configuração", on: () => setModo("gerenciar") }] : []),
                 ...(!estaInstalado() ? [{ key: "inst", icon: ArrowDownToLine, cor: C.pasto, txt: "Instalar app", on: () => _installOpen.fn && _installOpen.fn() }] : []),
                 ...(onEquipe ? [{ key: "equipe", icon: Users, cor: C.pasto, txt: "Equipe", on: onEquipe }] : []),
+                ...(!usarProxy && podeSemInternet(eu) ? [{ key: "semnet", icon: WifiOff, cor: C.lago, txt: "Usar sem internet", on: () => setSemNetAberto(true) }] : []),
                 { key: "tema", icon: tema === "dark" ? Sun : Moon, cor: C.ambar, txt: tema === "dark" ? "Modo claro" : "Modo noturno", on: () => { const n = tema === "dark" ? "light" : "dark"; aplicarTema(n); setTema(n); } },
                 ...(onSobre ? [{ key: "sobre", icon: Info, cor: C.lago, txt: "Sobre a propriedade", on: onSobre }] : []),
                 ]),

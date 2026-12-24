@@ -49,7 +49,7 @@ export function abrirHA(base, { token, limite, sinal } = {}) {
 export async function conectarEmOrdem(enderecos, token, sinal) {
   let erro = new Error("sem endereço");
   for (const [i, e] of enderecos.entries()) {
-    const limite = e.onde === "Local" ? LIMITE_LOCAL : i < enderecos.length - 1 ? LIMITE_NUVEM : LIMITE_ULTIMO;
+    const limite = e.limite ?? (e.onde === "Local" ? LIMITE_LOCAL : i < enderecos.length - 1 ? LIMITE_NUVEM : LIMITE_ULTIMO);
     try { return { ...e, ws: await abrirHA(e.base, { token, limite, sinal }) }; }
     catch (x) { erro = x; if (x.tokenRecusado || sinal?.aborted) break; }
   }
