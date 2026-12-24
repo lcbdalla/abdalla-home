@@ -12,8 +12,7 @@ assert.ok(!podeSemInternet({ ...leo, podeControle: false })); assert.ok(!podeSem
 m.clear(); atualizarCopia("u1", { ha: { token: "T" } }); assert.equal(m.size, 0); // desligada: nada é guardado
 ligar(); assert.equal(lerCopia("u1").ha.token, "T");
 atualizarCopia("u1", { ha: { token: "N" } }); assert.equal(lerCopia("u1").ha.token, "N");
-ligar(); assert.ok(lerCopia("u1", Date.now() + 29 * DIA)); assert.equal(lerCopia("u1", Date.now() + 31 * DIA), null); assert.ok(!m.has("semInternet")); // venceu: apagou
-ligar(); assert.equal(lerCopia("u1", Date.now() - 3 * DIA), null); // relógio voltado para esticar o prazo
+{ ligar(); const agora = Date.now; Date.now = () => agora() + 3650 * DIA; assert.ok(lerCopia("u1")); Date.now = agora; } // sem prazo
 ligar(); assert.equal(lerCopia("u2"), null); assert.ok(!m.has("semInternet")); // outra conta
 ligar(); contaEntrou("u2"); assert.deepEqual([...m.keys()], ["contaAparelho"]);
 ligar(); contaEntrou("u1"); assert.ok(lerCopia("u1"));

@@ -9,7 +9,7 @@ import {
 import QRCode from "qrcode";
 import { supabase, sessaoGuardada, apagarSessaoGuardada } from "./supabaseClient";
 import { listarEnderecos, conectarEmOrdem, permissaoRedeLocal, localResponde } from "./conexaoHA.js";
-import { podeSemInternet, lerCopia, ligarCopia, desligarCopia, atualizarCopia, perfilConfirmado, contaEntrou, limparAparelho, validaAte } from "./semInternet.js";
+import { podeSemInternet, lerCopia, ligarCopia, desligarCopia, atualizarCopia, perfilConfirmado, contaEntrou, limparAparelho } from "./semInternet.js";
 import PainelInfantil from "./PainelInfantil.jsx"; // modelo infantil do Controle ("Castelo Encantado")
 import CATALOGO_LAB from "./catalogoLab.json"; // aparelhos do painel LAB do Home Assistant (lista revisada)
 
@@ -5892,7 +5892,7 @@ function SemInternetModal({ copia, pronto, onMudar, onFechar }) {
       {copia && <div className="mt-2">
         {linha(app, app ? "App guardado neste celular." : "O app ainda não terminou de se guardar. Feche e abra uma vez com internet.")}
         {linha(rede === "granted", rede === "granted" ? "Rede local liberada." : rede === "denied" ? "Rede local bloqueada neste navegador. Libere nas configurações do site." : "No Wi-Fi do rancho, toque em Permitir quando o celular perguntar sobre a rede local.")}
-        {linha(true, `Vale até ${new Date(validaAte(copia)).toLocaleDateString("pt-BR")}. Renova sozinho sempre que o app abre com internet.`)}
+        {linha(true, "Sem prazo para vencer. Fica ligado até você desligar aqui ou sair da conta. Atualiza sozinho sempre que o app abre com internet.")}
       </div>}
       <div className="mt-3 text-sm" style={{ background: C.ambarClaro, borderRadius: 12, padding: 12, lineHeight: 1.45 }}>
         <b>Atenção:</b> a chave da casa fica guardada neste celular. Quem usar o celular desbloqueado consegue comandar a casa. Se perder o aparelho, avise logo: a chave precisa ser trocada, porque tirar a pessoa do app não basta. Ao desligar aqui ou sair da conta, ela é apagada.
