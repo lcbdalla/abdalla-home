@@ -7891,7 +7891,7 @@ function InfoModal({ eu, onFechar }) {
   const corNivel = (n, baixo, medio) => (n == null ? C.cinzaClaro : n <= baixo ? C.vermelho : n <= medio ? C.ambar : C.pasto);
   const agua = num(dados?.agua?.state);
   const ehCarga = (b) => b.binario || ["unavailable", "unknown"].includes(b.state) || num(b.state) != null; // "carregando" etc. não é nível
-  const bats = (dados?.baterias || []).filter((b) => ehCarga(b) && !/^(binary_)?sensor\.cel_/.test(b.id)).map((b) => ({ ...b, n: b.binario ? null : num(b.state) }))
+  const bats = (dados?.baterias || []).filter((b) => ehCarga(b) && !/^(binary_)?sensor\.cel_|browser_mod/i.test(b.id + b.nome)).map((b) => ({ ...b, n: b.binario ? null : num(b.state) }))
     .sort((a, b) => (a.binario === b.binario ? (a.n ?? 999) - (b.n ?? 999) : a.binario ? 1 : -1));
   const titulo = (t) => <div className="font-bold mt-4 mb-2" style={{ fontSize: 15 }}>{t}</div>;
   return (
