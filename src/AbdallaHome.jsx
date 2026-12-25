@@ -878,7 +878,7 @@ export default function App() {
         {modal?.tipo === "tarefa" && <TarefaModal {...{ task: modal.task, users, eu, produtos, ehCompraInicial: modal.ehCompra, onCadastrarProduto: cadastrarProduto, showToast, onFechar: () => setModal(null), onSalvar: salvarTarefa }} />}
         {modal?.tipo === "detalhe" && <DetalheTarefaModal {...{ t: modal.task, users, produtos, podeEditar: podeMexer(modal.task), onFechar: () => setModal(null), onEditar: (t) => setModal({ tipo: "tarefa", task: t }) }} />}
         {modal?.tipo === "concluir" && <ConcluirModal {...{ task: modal.task, produtos, showToast, onFechar: () => setModal(null), onConfirmar: (fotoUrl) => { concluirTarefa(modal.task, fotoUrl); setModal(null); } }} />}
-        {infoAberto && <InfoModal onFechar={() => setInfoAberto(false)} />}
+        {infoAberto && <InfoModal eu={eu} onFechar={() => setInfoAberto(false)} />}
         {produtosAberto && <ProdutosModal {...{ produtos, onCadastrar: cadastrarProduto, onRemover: removerProduto, onRenomear: renomearProduto, onFechar: () => setProdutosAberto(false) }} />}
         {modal?.tipo === "movimento" && <MovimentoModal {...{ tipo: modal.mov, produtos, estoque, onFechar: () => setModal(null), onAplicar: async (lista) => { if (!(await aplicarMovimentos(lista, modal.mov, "manual"))) return; showToast((modal.mov === "saida" ? "Saída" : "Entrada") + " registrada (" + lista.length + (lista.length === 1 ? " item" : " itens") + ")"); setModal(null); } }} />}
 
@@ -5457,7 +5457,7 @@ async function chamarProgramacao(body) {
   if (!error && !data?.error) return data;
   let msg = data?.error;
   if (!msg && error?.context) { try { msg = (await error.context.json())?.error; } catch { /* sem corpo */ } }
-  throw new Error(msg || "Atualize a função controle-proxy no Supabase para usar as programações.");
+  throw new Error(msg || "A casa não respondeu agora. Tente de novo em instantes.");
 }
 function Programacoes({ equipamentos, ambientes, ents, pedirHA }) {
   const [aberto, setAberto] = useState(false), [lista, setLista] = useState(null), [erro, setErro] = useState("");
@@ -6621,9 +6621,10 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, onSobre }) {
   const agua = entsVis[CAIXA_AGUA.sensor]?.state;
   const nivelAgua = agua != null && agua !== "" && !isNaN(Number(agua)) ? Number(agua) : null; // sem leitura = não avisa
   const ocorrenciaAgua = useRef(null); // id da ocorrência que está sendo mostrada
-  const faixaAgua = nivelAgua == null ? null : nivelAgua < CAIXA_AGUA.limite ? "baixa" : nivelAgua > CAIXA_AGUA.recupera ? "ok" : "meio";
+  // Só com leitura ao vivo: o nível guardado de outro dia encerraria (ou abriria) o aviso de todo mundo.
+  const faixaAgua = status !== "ok" || nivelAgua == null ? null : nivelAgua < CAIXA_AGUA.limite ? "baixa" : nivelAgua > CAIXA_AGUA.recupera ? "ok" : "meio";
   useEffect(() => {
-    if (faixaAgua === "ok") { supabase.rpc("fechar_ocorrencia", { p_tipo: "caixa_agua" }); setAvisoAgua(null); return; }
+    if (faixaAgua === "ok") { supabase.rpc("fechar_ocorrencia", { p_tipo: "caixa_agua" }).then(() => {}); setAvisoAgua(null); return; } // sem o .then o Supabase NÃO envia o pedido
     if (faixaAgua !== "baixa" || !eu?.id) return;
     (async () => {
       const { data: id, error } = await supabase.rpc("abrir_ocorrencia", { p_tipo: "caixa_agua" });
@@ -7799,23 +7800,54 @@ const AVISOS_AUTOMATICOS = [
 ];
 // "Sobre a propriedade": situação da casa (caixa d'água e baterias, pelo intermediário) e a
 // lista dos avisos automáticos.
-function InfoModal({ onFechar }) {
-  const [dados, setDados] = useState(null), [erro, setErro] = useState("");
+// Mesma seleção da ação "saude" do controle-proxy.
+function montarSaude(todos) {
+  const nome = (x) => x.attributes?.friendly_name || x.entity_id;
+  const agua = todos.find((x) => x.entity_id === CAIXA_AGUA.sensor);
+  const baterias = todos.filter((x) => { const t = x.entity_id + " " + nome(x);
+    return /^(sensor|binary_sensor)\./.test(x.entity_id) && (x.attributes?.device_class === "battery" || /batter|bateria/i.test(t))
+      && !/voltage|tensao|tensão|_charging|carregando/i.test(t) && !/^(sensor|binary_sensor)\.(mobile|sm_|iphone|galaxy|pixel)/i.test(x.entity_id); })
+    .map((x) => ({ id: x.entity_id, nome: nome(x), state: x.state, unidade: x.attributes?.unit_of_measurement || "", binario: x.entity_id.startsWith("binary_sensor.") }));
+  return { agua: agua ? { state: agua.state, mudou: agua.last_changed } : null, baterias };
+}
+// Direto da casa, como o Controle faz (só a família lê o token): para quando a nuvem do Home Assistant falha.
+async function saudeDireto(eu) {
+  const { data } = await supabase.from("ha_config").select("*").eq("id", "default").maybeSingle();
+  const cfg = montarCfgHA(data || lerCopia(eu?.id)?.ha);
+  if (!cfg) throw new Error("sem configuração");
+  const { ws } = await conectarEmOrdem(cfg.enderecos, cfg.token);
+  try {
+    return montarSaude(await new Promise((ok, falha) => {
+      setTimeout(() => falha(new Error("demorou")), 15000);
+      ws.onclose = () => falha(new Error("caiu"));
+      ws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.id === 1) { if (m.success) ok(m.result); else falha(new Error("recusado")); } };
+      ws.send(JSON.stringify({ id: 1, type: "get_states" }));
+    }));
+  } finally { ws.close(); }
+}
+function InfoModal({ eu, onFechar }) {
+  const [dados, setDados] = useState(null), [erro, setErro] = useState(""), [vez, setVez] = useState(0);
   useEffect(() => {
-    supabase.functions.invoke(PROXY_FN, { body: { acao: "saude" } }).then(({ data, error }) => {
-      if (error || data?.error) setErro(data?.error || "Atualize a função controle-proxy no Supabase para ver esses dados.");
-      else setDados(data);
-    });
-  }, []);
+    let vivo = true;
+    (async () => {
+      const { data } = await Promise.race([supabase.functions.invoke(PROXY_FN, { body: { acao: "saude" } }), new Promise((ok) => setTimeout(() => ok({}), 12000))]);
+      let d = data && !data.error ? data : null;
+      if (!d) { try { d = await saudeDireto(eu); } catch { /* nem pela nuvem nem direto */ } }
+      if (!vivo) return;
+      if (d) setDados(d); else setErro("A casa não respondeu agora. Pode ser a internet do rancho ou deste celular.");
+    })();
+    return () => { vivo = false; };
+  }, [vez]); // eslint-disable-line react-hooks/exhaustive-deps
   const num = (v) => (v != null && v !== "" && !isNaN(Number(v)) ? Number(v) : null);
   const corNivel = (n, baixo, medio) => (n == null ? C.cinzaClaro : n <= baixo ? C.vermelho : n <= medio ? C.ambar : C.pasto);
   const agua = num(dados?.agua?.state);
-  const bats = (dados?.baterias || []).map((b) => ({ ...b, n: b.binario ? null : num(b.state) }))
+  const ehCarga = (b) => b.binario || ["unavailable", "unknown"].includes(b.state) || num(b.state) != null; // "carregando" etc. não é nível
+  const bats = (dados?.baterias || []).filter((b) => ehCarga(b) && !/^(binary_)?sensor\.cel_/.test(b.id)).map((b) => ({ ...b, n: b.binario ? null : num(b.state) }))
     .sort((a, b) => (a.binario === b.binario ? (a.n ?? 999) - (b.n ?? 999) : a.binario ? 1 : -1));
   const titulo = (t) => <div className="font-bold mt-4 mb-2" style={{ fontSize: 15 }}>{t}</div>;
   return (
     <Sheet titulo="Rancho Abdalla" onFechar={onFechar}>
-      {erro && <div style={{ color: C.vermelho, fontSize: 13.5, marginBottom: 8 }}>{erro}</div>}
+      {erro && <div style={{ color: C.vermelho, fontSize: 13.5, marginBottom: 8 }}>{erro} <button onClick={() => { setErro(""); setVez((n) => n + 1); }} style={{ color: C.pasto, fontWeight: 700, padding: "6px 4px" }}>Tentar de novo</button></div>}
       {!dados && !erro && <div style={{ color: C.cinza, fontSize: 14 }}>Carregando a situação da casa…</div>}
       {dados && (<>
         <div style={{ background: C.lagoClaro, borderRadius: 14 }} className="p-4 mb-1">
@@ -7828,7 +7860,7 @@ function InfoModal({ onFechar }) {
         {bats.map((b) => {
           const sem = ["unavailable", "unknown"].includes(b.state);
           const texto = sem ? "Sem leitura" : b.binario ? (b.state === "on" ? "Bateria fraca" : "OK") : `${b.n}${b.unidade || "%"}`;
-          const cor = sem ? C.cinzaClaro : b.binario ? (b.state === "on" ? C.vermelho : C.pasto) : corNivel(b.n, 35, 60);
+          const cor = sem ? C.cinzaClaro : b.binario ? (b.state === "on" ? C.vermelho : C.pasto) : (b.unidade || "%") === "%" ? corNivel(b.n, 35, 60) : C.cinza; // em volts não dá para julgar pela %
           return (
             <div key={b.id} className="flex items-center gap-2 py-2" style={{ borderTop: `1px solid ${C.bg}` }}>
               <span className="flex-1 min-w-0 truncate" style={{ fontSize: 14 }}>{b.nome}</span>
