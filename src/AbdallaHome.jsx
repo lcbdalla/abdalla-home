@@ -785,7 +785,7 @@ export default function App() {
     return (<>{barraAtualizar(16)}{(eu?.podeControle || eu?.podeGerirControle)
       ? <ControleApp eu={eu} semNet={semNet} onVoltar={() => { window.location.hash = ""; }} onSair={sair}
           onEquipe={souAdmin || eu?.podeGerarVisitante ? () => { setAba("equipe"); window.location.hash = ""; } : null}
-          onSobre={souAdmin ? () => { setInfoAberto(true); window.location.hash = ""; } : null} />
+          podeSobre={souAdmin} />
       : <ControleSemAcesso onVoltar={() => { window.location.hash = ""; }} />}</>);
   }
 
@@ -5960,7 +5960,8 @@ function SemInternetModal({ copia, pronto, onMudar, onFechar }) {
   );
 }
 
-function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, onSobre }) {
+function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
+  const [sobreAberto, setSobreAberto] = useState(false); // abre por cima do Controle: ao fechar, continua nele
   const [copia, setCopia] = useState(() => lerCopia(eu?.id)); // "Usar sem internet neste celular"
   const [semNetAberto, setSemNetAberto] = useState(false);
   const semNetRef = useRef(false); semNetRef.current = semNet;
@@ -7093,6 +7094,7 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, onSobre }) {
             <button onClick={() => setAvisoBateria(null)} style={{ width: "100%", background: C.pasto, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 700, fontSize: 16 }}>Entendi</button>
           </Sheet>
         )}
+        {sobreAberto && <InfoModal eu={eu} onFechar={() => setSobreAberto(false)} />}
         {semNetAberto && <SemInternetModal copia={copia} pronto={!semNet && status === "ok" && configOk && !!cfgHaRef.current} onFechar={() => setSemNetAberto(false)}
           onMudar={(ligar) => {
             if (!ligar) desligarCopia();
@@ -7161,7 +7163,7 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, onSobre }) {
                 ...(onEquipe ? [{ key: "equipe", icon: Users, cor: C.pasto, txt: "Equipe", on: onEquipe }] : []),
                 ...(!usarProxy && podeSemInternet(eu) ? [{ key: "semnet", icon: WifiOff, cor: C.lago, txt: "Usar sem internet", on: () => setSemNetAberto(true) }] : []),
                 { key: "tema", icon: tema === "dark" ? Sun : Moon, cor: C.ambar, txt: tema === "dark" ? "Modo claro" : "Modo noturno", on: () => { const n = tema === "dark" ? "light" : "dark"; aplicarTema(n); setTema(n); } },
-                ...(onSobre ? [{ key: "sobre", icon: Info, cor: C.lago, txt: "Sobre a propriedade", on: onSobre }] : []),
+                ...(podeSobre ? [{ key: "sobre", icon: Info, cor: C.lago, txt: "Sobre a propriedade", on: () => setSobreAberto(true) }] : []),
                 ]),
                 // Quem só tem o Controle (visitante, criança) não tem as Tarefas para sair por lá: sem este botão ficava preso na conta.
                 ...(onSair && (eu?.podeMenuControle || !onVoltar) ? [{ key: "sair", icon: LogOut, cor: C.vermelho, txt: "Sair", on: async () => { if (await Dialog.confirm({ titulo: "Sair", mensagem: "Deseja sair desta conta?", okLabel: "Sair" })) onSair(); } }] : []),
