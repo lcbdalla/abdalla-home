@@ -814,7 +814,7 @@ export default function App() {
               <div><div className="font-bold text-lg leading-tight">Abdalla Home</div><div style={{ color: "#ffffffcc" }} className="text-xs leading-tight">Rancho Abdalla</div></div>
             </div>
             <div className="flex items-center gap-2">
-              <BotaoTempo />
+              <BotaoTempo eu={eu} />
               <MenuPontinhos aberto={menuAberto} setAberto={setMenuAberto} itens={[
                 ...(!estaInstalado() ? [{ key: "inst", icon: ArrowDownToLine, cor: C.pasto, txt: "Instalar app", on: () => _installOpen.fn && _installOpen.fn() }] : []),
                 ...(souAdmin || eu?.podeGerarVisitante ? [{ key: "equipe", icon: Users, cor: C.pasto, txt: "Equipe", on: () => setAba("equipe") }] : []),
@@ -3204,7 +3204,7 @@ function CameraLive({ cam, pedirHA, assinarHA, baseUrl }) {
 }
 
 /* ===================== TEMPO (estação Ecowitt GW3000C + Open-Meteo) =====================
-   Os números vêm da estação do rancho no HA (pelo intermediário, para todos os usuários); o
+   Os números vêm da estação do rancho no HA (direto da casa ou pelo intermediário); o
    desenho do céu (sol, nublado...) vem do Open-Meteo pela localização da casa. Chuva ou raio
    medidos pela estação têm prioridade sobre o Open-Meteo. */
 const CLIMA_PAPEIS = [
@@ -3232,15 +3232,26 @@ const DIRECOES = ["N", "NE", "L", "SE", "S", "SO", "O", "NO"];
 const direcaoTexto = (g) => (g == null ? "" : DIRECOES[Math.round(((g % 360) + 360) % 360 / 45) % 8]);
 
 // Busca a estação a cada 60 s (só com o app na tela) e o céu do Open-Meteo a cada 15 min.
-function useClima() {
+const serveClima = (x) => String(x.entity_id).startsWith("sensor.gw3000c_") || (String(x.entity_id).startsWith("sensor.") && /^gw3000c/i.test(String(x.attributes?.friendly_name || "")));
+// No rancho, direto da casa (família); fora dele, ou para quem não tem o token, pelo intermediário.
+async function buscarClima(eu) {
+  try {
+    const { estados, lat, lon } = await lerDaCasa(eu, "clima", serveClima, true);
+    if (estados.length) return { lat, lon, sensores: estados.map((x) => ({ id: x.entity_id, nome: x.attributes?.friendly_name || x.entity_id, state: x.state, unidade: x.attributes?.unit_of_measurement || "", tipo: x.attributes?.device_class || "", mudou: x.last_changed })) };
+  } catch { /* fora do rancho ou sem o token */ }
+  const { data, error } = await supabase.functions.invoke(PROXY_FN, { body: { acao: "clima" } });
+  return error ? null : data;
+}
+function useClima(eu) {
+  const euRef = useRef(eu); euRef.current = eu;
   const [est, setEst] = useState(null);
   const [ceu, setCeu] = useState(null);
   useEffect(() => {
     let vivo = true, t;
     const buscar = async () => {
       if (document.visibilityState === "visible") {
-        const { data, error } = await supabase.functions.invoke(PROXY_FN, { body: { acao: "clima" } });
-        if (vivo && !error && Array.isArray(data?.sensores) && data.sensores.length) setEst({ s: lerClima(data.sensores), lat: data.lat, lon: data.lon, em: Date.now() });
+        const data = await buscarClima(euRef.current);
+        if (vivo && Array.isArray(data?.sensores) && data.sensores.length) setEst({ s: lerClima(data.sensores), lat: data.lat, lon: data.lon, em: Date.now() });
       }
       if (vivo) t = setTimeout(buscar, 60000);
     };
@@ -3342,8 +3353,8 @@ function ArteTempo({ Icon, size = 72 }) {
 }
 
 // Botão do cabeçalho: ícone do céu + temperatura da estação.
-function BotaoTempo() {
-  const cl = useClima();
+function BotaoTempo({ eu }) {
+  const cl = useClima(eu);
   const [aberto, setAberto] = useState(null); // null = fechado; número = onde o popup começa (logo abaixo do cabeçalho)
   if (!cl || !cl.s.temp) return null;
   const cond = condicaoTempo(cl);
@@ -5467,7 +5478,16 @@ function Programacoes({ equipamentos, ambientes, ents, pedirHA }) {
     id: q.entity_id, tipo: q.tipo, nome: q.nome || ents[q.entity_id]?.attributes?.friendly_name || q.entity_id,
     amb: ambientes.find((a) => a.id === q.ambiente_id)?.nome || "Outros" }));
   const ambsComAparelho = [...new Set(aparelhos.map((x) => x.amb))];
-  const carregar = () => chamarProgramacao({ op: "listar" }).then((d) => { setLista((d.lista || []).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"))); setErro(""); }).catch((e) => { setLista([]); setErro(e.message); });
+  // Listar e ligar/desligar: pela conexão do Controle (no rancho, local). Salvar e apagar o Home Assistant só aceita
+  // pelo endereço dele, que o navegador não deixa chamar daqui: vão pelo intermediário.
+  const listar = async () => {
+    try {
+      const minhas = (await pedirHA({ type: "get_states" })).filter((x) => x.entity_id.startsWith("automation.") && /^abdalla_app_[a-z0-9]{6,32}$/.test(String(x.attributes?.id || "")));
+      return { lista: await Promise.all(minhas.map(async (x) => ({ id: x.attributes.id, entity_id: x.entity_id, ativo: x.state === "on", ultima: x.attributes.last_triggered || null, nome: x.attributes.friendly_name || "",
+        spec: (await pedirHA({ type: "automation/config", entity_id: x.entity_id })).config?.variables?.app_spec || null }))) };
+    } catch { return chamarProgramacao({ op: "listar" }); }
+  };
+  const carregar = () => listar().then((d) => { setLista((d.lista || []).sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"))); setErro(""); }).catch((e) => { setLista([]); setErro(e.message); });
   useEffect(() => { if (aberto && !lista) carregar(); }, [aberto]); // eslint-disable-line react-hooks/exhaustive-deps
   // Sensores com número (luminosidade, temperatura, umidade…), lidos direto do HA ao escolher "Sensor".
   const carregarSensores = () => { if (sensores) return; pedirHA({ type: "get_states" }).then((todos) => setSensores((todos || [])
@@ -5491,7 +5511,8 @@ function Programacoes({ equipamentos, ambientes, ents, pedirHA }) {
     if (!(await Dialog.confirm({ titulo: "Apagar programação", mensagem: `Apagar "${x.nome.replace(/^App · /, "")}"?`, okLabel: "Apagar", perigo: true }))) return;
     chamarProgramacao({ op: "apagar", id: x.id }).then(carregar).catch((e) => setErro(e.message));
   };
-  const ativar = (x) => { setLista((l) => l.map((y) => (y.id === x.id ? { ...y, ativo: !x.ativo } : y))); chamarProgramacao({ op: "ativar", entity_id: x.entity_id, ativo: !x.ativo }).catch((e) => { setErro(e.message); carregar(); }); };
+  const ativar = (x) => { setLista((l) => l.map((y) => (y.id === x.id ? { ...y, ativo: !x.ativo } : y))); pedirHA({ type: "call_service", domain: "automation", service: x.ativo ? "turn_off" : "turn_on", target: { entity_id: x.entity_id } })
+    .catch(() => chamarProgramacao({ op: "ativar", entity_id: x.entity_id, ativo: !x.ativo })).catch((e) => { setErro(e.message); carregar(); }); };
   const campo = { border: `1px solid ${C.linha}`, borderRadius: 9, padding: "8px 10px", fontSize: 14, background: C.card, color: C.terra, width: "100%", boxSizing: "border-box" };
   const pilula = (ativo) => ({ borderRadius: 999, padding: "6px 12px", fontSize: 13, fontWeight: 700, background: ativo ? C.pasto : C.bg, color: ativo ? "#fff" : C.cinza, border: `1px solid ${ativo ? C.pasto : C.linha}` });
   const g = form?.gatilho;
@@ -5860,6 +5881,44 @@ function montarCfgHA(linha) {
   if (!linha?.token || !enderecos.length) return null;
   const { token, base_url, url_local, url_externa } = linha;
   return { token, enderecos, bruto: { token, base_url, url_local, url_externa } };
+}
+
+// Leitura avulsa direto da casa, fora do Controle (tempo, "Rancho Abdalla"). Só a família, que já recebe o token.
+// soLocal: só pelo Wi-Fi do rancho; senão tenta também a nuvem. Falhou: rejeita, e quem chamou usa o intermediário.
+const _leitura = { uid: null, cfg: null, ids: {}, lugar: null };
+async function lerDaCasa(eu, chave, serve, soLocal) {
+  if (!podeSemInternet(eu)) throw new Error("só a família");
+  if (_leitura.uid !== eu.id) Object.assign(_leitura, { uid: eu.id, cfg: null });
+  if (!_leitura.cfg) {
+    const linha = lerCopia(eu.id)?.ha || (await supabase.from("ha_config").select("*").eq("id", "default").maybeSingle()).data;
+    _leitura.cfg = montarCfgHA(linha);
+    if (!_leitura.cfg) throw new Error("sem configuração");
+  }
+  const enderecos = _leitura.cfg.enderecos.filter((e) => !soLocal || e.onde === "Local");
+  // Quem ainda não respondeu à pergunta do Chrome responde no Controle; aqui não se pergunta nada.
+  if (soLocal && (!enderecos.length || (await permissaoRedeLocal()) !== "granted")) throw new Error("fora do rancho");
+  let ws;
+  try { ({ ws } = await conectarEmOrdem(enderecos, _leitura.cfg.token)); } catch (e) { if (e.tokenRecusado) _leitura.cfg = null; throw e; }
+  let relogio;
+  try {
+    return await new Promise((ok, falha) => {
+      const ids = _leitura.ids[chave]; // da 2ª vez em diante pede só os sensores que interessam
+      let estados = null;
+      const pronto = () => { if (estados && _leitura.lugar) ok({ estados, ...(_leitura.lugar) }); };
+      relogio = setTimeout(() => falha(new Error("demorou")), 10000);
+      ws.onclose = () => falha(new Error("caiu"));
+      ws.onmessage = (ev) => {
+        const m = JSON.parse(ev.data);
+        if (m.type === "result" && !m.success) { delete _leitura.ids[chave]; falha(new Error("recusado")); return; }
+        if (m.id === 1 && m.type === "result" && !ids) { estados = m.result.filter(serve); _leitura.ids[chave] = estados.map((x) => x.entity_id); }
+        if (m.id === 1 && m.type === "event") estados = Object.entries(m.event.a || {}).map(([entity_id, v]) => ({ entity_id, state: v.s, attributes: v.a || {}, last_changed: v.lc ? new Date(v.lc * 1000).toISOString() : null }));
+        if (m.id === 2) _leitura.lugar = { lat: m.result.latitude ?? null, lon: m.result.longitude ?? null };
+        pronto();
+      };
+      ws.send(JSON.stringify(ids?.length ? { id: 1, type: "subscribe_entities", entity_ids: ids } : { id: 1, type: "get_states" }));
+      if (!_leitura.lugar) ws.send(JSON.stringify({ id: 2, type: "get_config" }));
+    });
+  } finally { clearTimeout(relogio); ws.onclose = ws.onmessage = null; ws.close(); }
 }
 
 // Liga e desliga "Usar sem internet neste celular" e mostra se está tudo pronto para isso.
@@ -7080,7 +7139,7 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, onSobre }) {
               <button key={t.tv} onClick={() => { topoDoCabecalho(); setTvAberta(t); }} title={`Controle da ${t.nome}`} aria-label={`Controle remoto da ${t.nome}`}
                 style={{ background: "#ffffff22", borderRadius: 10, padding: 6, display: "flex", color: "#fff" }}><IconeControleRemoto size={20} /></button>
             ))}
-            <BotaoTempo />
+            <BotaoTempo eu={eu} />
             {/* O menu ⋮ aparece para quem tem a chave "Menu ⋮ do Controle" (tudo) ou "Pode montar o
                 próprio painel". Para os demais, só o Dashboard (escolher o modelo da tela). */}
             {(
@@ -7801,6 +7860,7 @@ const AVISOS_AUTOMATICOS = [
 // "Sobre a propriedade": situação da casa (caixa d'água e baterias, pelo intermediário) e a
 // lista dos avisos automáticos.
 // Mesma seleção da ação "saude" do controle-proxy.
+const serveSaude = (x) => x.entity_id === CAIXA_AGUA.sensor || montarSaude([x]).baterias.length > 0;
 function montarSaude(todos) {
   const nome = (x) => x.attributes?.friendly_name || x.entity_id;
   const agua = todos.find((x) => x.entity_id === CAIXA_AGUA.sensor);
@@ -7810,29 +7870,18 @@ function montarSaude(todos) {
     .map((x) => ({ id: x.entity_id, nome: nome(x), state: x.state, unidade: x.attributes?.unit_of_measurement || "", binario: x.entity_id.startsWith("binary_sensor.") }));
   return { agua: agua ? { state: agua.state, mudou: agua.last_changed } : null, baterias };
 }
-// Direto da casa, como o Controle faz (só a família lê o token): para quando a nuvem do Home Assistant falha.
-async function saudeDireto(eu) {
-  const { data } = await supabase.from("ha_config").select("*").eq("id", "default").maybeSingle();
-  const cfg = montarCfgHA(data || lerCopia(eu?.id)?.ha);
-  if (!cfg) throw new Error("sem configuração");
-  const { ws } = await conectarEmOrdem(cfg.enderecos, cfg.token);
-  try {
-    return montarSaude(await new Promise((ok, falha) => {
-      setTimeout(() => falha(new Error("demorou")), 15000);
-      ws.onclose = () => falha(new Error("caiu"));
-      ws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.id === 1) { if (m.success) ok(m.result); else falha(new Error("recusado")); } };
-      ws.send(JSON.stringify({ id: 1, type: "get_states" }));
-    }));
-  } finally { ws.close(); }
-}
 function InfoModal({ eu, onFechar }) {
   const [dados, setDados] = useState(null), [erro, setErro] = useState(""), [vez, setVez] = useState(0);
   useEffect(() => {
     let vivo = true;
     (async () => {
-      const { data } = await Promise.race([supabase.functions.invoke(PROXY_FN, { body: { acao: "saude" } }), new Promise((ok) => setTimeout(() => ok({}), 12000))]);
-      let d = data && !data.error ? data : null;
-      if (!d) { try { d = await saudeDireto(eu); } catch { /* nem pela nuvem nem direto */ } }
+      // No rancho: direto da casa. Fora: intermediário; se ele falhar, direto pela nuvem.
+      const direto = (soLocal) => lerDaCasa(eu, "saude", serveSaude, soLocal).then((x) => montarSaude(x.estados)).catch(() => null);
+      let d = await direto(true);
+      if (!d) {
+        const { data } = await Promise.race([supabase.functions.invoke(PROXY_FN, { body: { acao: "saude" } }), esperar(12000).then(() => ({}))]);
+        d = data && !data.error ? data : await direto(false);
+      }
       if (!vivo) return;
       if (d) setDados(d); else setErro("A casa não respondeu agora. Pode ser a internet do rancho ou deste celular.");
     })();
