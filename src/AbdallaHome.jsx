@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
+  BatteryMedium,
   ListTodo, CalendarDays, ShoppingCart, Package, Users, PersonStanding, Plus, Check,
   Camera, Bell, X, Trash2, Pencil, Info, MapPin, Fuel, Wrench, Wine,
   ShoppingBasket, Repeat, Clock, User, RefreshCw, Star, Smartphone, Tag, Lock, Search, ArrowDownToLine, ArrowUpFromLine, Mail, LogOut, KeyRound, BarChart3, ChevronLeft, ChevronRight, UserPlus, MessageCircle, Copy, Shuffle, CheckCircle2, MoreVertical, Images, Home, Moon, Sun, Power, Layers,
@@ -2121,7 +2122,20 @@ const ehTomAAT = (id) => /^number\.aat_pmr7_zona_\d+_(graves|agudos|balanco)$/.t
 const LAREIRA = { sw: "switch.lareira", aquec: "select.lareira_aquecimento", temp: "number.lareira_temperatura", chama: "select.lareira_intensidade_da_chama",
   corChama: "select.lareira_cor_da_chama", corCarvao: "select.lareira_cor_do_carvao", brilhoCarvao: "select.lareira_brilho_do_carvao" };
 const LAREIRA_IDS = Object.values(LAREIRA);
-const acompanhar = (id, attrs) => (HA_SHOW.has(id.split(".")[0]) || LAREIRA_IDS.includes(id) || ehTomAAT(id) || ehDoAlarme(id) || MESA_IDS.includes(id) || id === BATERIA_PORTA.sensor || id === CAIXA_AGUA.sensor || id === CASCATA_DESLIGOU || ROBO_IDS.has(id) || [...PORTAO_CAMERAS, ...PORTA_CAMERAS].some((c) => c.id === id)) && !ehGrupoLuz(id, attrs);
+// Sensores que a pessoa mandou "Exibir" na barra de cima do Controle (caixa d'água, baterias), neste aparelho.
+const MAX_NA_BARRA = 2; // mais que isso não cabe ao lado do título num celular pequeno
+let _naBarra = []; try { _naBarra = JSON.parse(localStorage.getItem("sensoresNaBarra") || "[]"); } catch { /* sem storage */ }
+const estaNaBarra = (id) => _naBarra.some((x) => x.id === id);
+function useNaBarra() {
+  const lista = React.useSyncExternalStore((f) => { window.addEventListener("na-barra", f); return () => window.removeEventListener("na-barra", f); }, () => _naBarra);
+  const mudar = (sensor) => {
+    _naBarra = estaNaBarra(sensor.id) ? _naBarra.filter((x) => x.id !== sensor.id) : [..._naBarra, sensor].slice(0, MAX_NA_BARRA);
+    try { localStorage.setItem("sensoresNaBarra", JSON.stringify(_naBarra)); } catch { /* ok */ }
+    window.dispatchEvent(new Event("na-barra"));
+  };
+  return [lista, mudar];
+}
+const acompanhar = (id, attrs) => (estaNaBarra(id) || HA_SHOW.has(id.split(".")[0]) || LAREIRA_IDS.includes(id) || ehTomAAT(id) || ehDoAlarme(id) || MESA_IDS.includes(id) || id === BATERIA_PORTA.sensor || id === CAIXA_AGUA.sensor || id === CASCATA_DESLIGOU || ROBO_IDS.has(id) || [...PORTAO_CAMERAS, ...PORTA_CAMERAS].some((c) => c.id === id)) && !ehGrupoLuz(id, attrs);
 // Pedido ao HA na abertura (conexão direta): destes domínios, que têm MUITOS aparelhos na casa, só
 // entram os vinculados no app e os fixos do código (lareira, mesa, alarme, portão, LED do ar). Os demais
 // (TV, som, Spotify, fechadura, sensores especiais) entram todos. A lista completa só no Gerenciar.
@@ -6345,7 +6359,8 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
 
   // ---- Só os aparelhos do app: subscribe_entities com a lista (estado inicial + mudanças) ----
   const usadosSet = new Set(equipamentos.map((q) => q.entity_id));
-  const idsPedir = configOk && idsHA ? [...new Set([...idsHA, ...usadosSet, CASCATA_DESLIGOU, ...ROBO_IDS])].filter((id) => precisaDoHA(id, usadosSet)).sort() : null;
+  const [naBarra] = useNaBarra();
+  const idsPedir = configOk && idsHA ? [...new Set([...idsHA, ...usadosSet, CASCATA_DESLIGOU, ...ROBO_IDS, ...naBarra.map((x) => x.id)])].filter((id) => precisaDoHA(id, usadosSet)).sort() : null;
   const chavePedir = idsPedir ? idsPedir.join(",") : "";
   useEffect(() => {
     if (usarProxy || !wsPronto || !chavePedir) return;
@@ -7141,6 +7156,19 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
               <button key={t.tv} onClick={() => { topoDoCabecalho(); setTvAberta(t); }} title={`Controle da ${t.nome}`} aria-label={`Controle remoto da ${t.nome}`}
                 style={{ background: "#ffffff22", borderRadius: 10, padding: 6, display: "flex", color: "#fff" }}><IconeControleRemoto size={20} /></button>
             ))}
+            {/* Sensores escolhidos em "Sobre a propriedade"; o toque abre essa tela (onde se tira daqui). */}
+            {podeSobre && modo === "usar" && naBarra.length > 0 && <div className="flex" style={{ gap: 6, minWidth: 0, overflowX: "auto", scrollbarWidth: "none" }}>{naBarra.map((x) => {
+              const e = entsVis[x.id], n = e?.state === "" || e?.state == null ? NaN : Number(e.state), un = e?.attributes?.unit_of_measurement || "%", ehAgua = x.id === CAIXA_AGUA.sensor;
+              const baixo = un === "%" && (ehAgua ? n < CAIXA_AGUA.limite : n <= 35);
+              const texto = Number.isFinite(n) ? `${numBR(n)}${un}` : e?.state === "on" ? "Fraca" : e?.state === "off" ? "OK" : "—"; // on/off: sensor que só diz se a bateria está fraca
+              const Ic = ehAgua ? Droplets : BatteryMedium;
+              return (
+                <button key={x.id} onClick={() => setSobreAberto(true)} title={x.nome} aria-label={`${x.nome}: ${texto === "—" ? "sem leitura" : texto}`} className="flex items-center"
+                  style={{ background: baixo || texto === "Fraca" ? "#b3261e" : "#ffffff22", borderRadius: 10, padding: "6px 7px", gap: 3, color: "#fff", fontWeight: 800, fontSize: 14, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                  <Ic size={17} /> {texto}
+                </button>
+              );
+            })}</div>}
             <BotaoTempo eu={eu} />
             {/* O menu ⋮ aparece para quem tem a chave "Menu ⋮ do Controle" (tudo) ou "Pode montar o
                 próprio painel". Para os demais, só o Dashboard (escolher o modelo da tela). */}
@@ -7896,13 +7924,20 @@ function InfoModal({ eu, onFechar }) {
   const bats = (dados?.baterias || []).filter((b) => ehCarga(b) && !/^(binary_)?sensor\.cel_|browser_mod/i.test(b.id + b.nome)).map((b) => ({ ...b, n: b.binario ? null : num(b.state) }))
     .sort((a, b) => (a.binario === b.binario ? (a.n ?? 999) - (b.n ?? 999) : a.binario ? 1 : -1));
   const titulo = (t) => <div className="font-bold mt-4 mb-2" style={{ fontSize: 15 }}>{t}</div>;
+  const [naBarra, mudarBarra] = useNaBarra();
+  const exibir = (id, nome) => {
+    const on = naBarra.some((x) => x.id === id), cheia = !on && naBarra.length >= MAX_NA_BARRA;
+    return <button aria-pressed={on} disabled={cheia} onClick={() => mudarBarra({ id, nome })} aria-label={`${on ? "Tirar da barra" : "Exibir na barra"}: ${nome}`}
+      style={{ flexShrink: 0, borderRadius: 999, padding: "7px 12px", fontSize: 12.5, fontWeight: 700, background: on ? C.pasto : "transparent", color: on ? "#fff" : C.cinza, border: `1px solid ${on ? C.pasto : C.linha}`, opacity: cheia ? 0.4 : 1 }}>{on ? "Exibindo" : "Exibir"}</button>;
+  };
   return (
     <Sheet titulo="Rancho Abdalla" onFechar={onFechar}>
       {erro && <div style={{ color: C.vermelho, fontSize: 13.5, marginBottom: 8 }}>{erro} <button onClick={() => { setErro(""); setVez((n) => n + 1); }} style={{ color: C.pasto, fontWeight: 700, padding: "6px 4px" }}>Tentar de novo</button></div>}
       {!dados && !erro && <div style={{ color: C.cinza, fontSize: 14 }}>Carregando a situação da casa…</div>}
       {dados && (<>
+        <div style={{ color: C.cinza, fontSize: 12.5, marginBottom: 8 }}>"Exibir" mostra o sensor na barra de cima do Controle, neste aparelho (até {MAX_NA_BARRA}). Toque de novo para tirar. Os avisos automáticos continuam iguais.</div>
         <div style={{ background: C.lagoClaro, borderRadius: 14 }} className="p-4 mb-1">
-          <div className="flex items-center gap-2"><Droplets size={18} style={{ color: LAGO }} /><span className="flex-1 text-xs uppercase font-semibold" style={{ color: C.cinza }}>Caixa d'água</span></div>
+          <div className="flex items-center gap-2"><Droplets size={18} style={{ color: LAGO }} /><span className="flex-1 text-xs uppercase font-semibold" style={{ color: C.cinza }}>Caixa d'água</span>{exibir(CAIXA_AGUA.sensor, "Caixa d'água")}</div>
           <div className="font-bold" style={{ fontSize: 30, color: corNivel(agua, 55, 70) }}>{agua == null ? "Sem leitura" : `${agua}%`}</div>
           {agua != null && <div style={{ height: 10, borderRadius: 999, background: alfa(C.cinzaClaro, 30), overflow: "hidden", marginTop: 6 }}><div style={{ width: `${Math.max(0, Math.min(100, agua))}%`, height: "100%", background: corNivel(agua, 55, 70) }} /></div>}
         </div>
@@ -7916,6 +7951,7 @@ function InfoModal({ eu, onFechar }) {
             <div key={b.id} className="flex items-center gap-2 py-2" style={{ borderTop: `1px solid ${C.bg}` }}>
               <span className="flex-1 min-w-0 truncate" style={{ fontSize: 14 }}>{b.nome}</span>
               <span style={{ flexShrink: 0, fontWeight: 800, fontSize: 14, color: cor }}>{texto}</span>
+              {exibir(b.id, b.nome)}
             </div>
           );
         })}
