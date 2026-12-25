@@ -24,7 +24,7 @@ export default defineConfig({
         const arquivos = readdirSync(resolve('dist'), { recursive: true, withFileTypes: true })
           .filter((f) => f.isFile())
           .map((f) => relative(resolve('dist'), resolve(f.parentPath ?? f.path, f.name)).replaceAll('\\', '/'))
-          .filter((f) => !['sw.js', 'version.json'].includes(f))
+          .filter((f) => !['sw.js', 'version.json'].includes(f) && !f.startsWith('metas/')) // metas/ é outro app, com o sw dele
         const sw = readFileSync(resolve('dist/sw.js'), 'utf8')
         const pronto = sw.replace('const VERSAO = "dev"', `const VERSAO = "${BUILD_ID}"`).replace('const ARQUIVOS = []', `const ARQUIVOS = ${JSON.stringify(arquivos)}`)
         if (!pronto.includes(BUILD_ID) || !pronto.includes('"index.html"')) throw new Error('sw.js sem a lista de arquivos')
