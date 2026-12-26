@@ -13,16 +13,21 @@ local do Home Assistant. Este repositório é público: endereços e tokens não
 2. Supabase: publicar de novo a função `controle-proxy`.
 3. Home Assistant: criar um usuário só para a ponte, não administrador, e o token dele.
 4. Servidor: trocar antes a chave de acesso (SSH); instalar o Deno, copiar `index.ts` para `/opt/ponte/`, criar `/etc/ponte.env` e o serviço.
-   Baixar as bibliotecas uma vez, com o mesmo DENO_DIR do serviço: `deno cache /opt/ponte/index.ts`.
+   Baixar as bibliotecas uma vez, com o mesmo DENO_DIR do serviço: `DENO_DIR=/opt/ponte/cache deno cache /opt/ponte/index.ts`.
 5. Caddy: acrescentar o caminho `/ponte`.
-6. Testar no Wi-Fi e fora dele; só então preencher `ha_config.url_ponte`.
+6. Conferir antes de preencher `ha_config.url_ponte`:
+   - o serviço sobe com DynamicUser e lê o cache; memória no próprio servidor;
+   - celular no Wi-Fi ABDALLA e no AUTOMACAO funciona; no 4G e no Teleport é recusado;
+   - colaborador e visitante de teste NÃO conseguem alterar o próprio perfil (equipe-admin-pleno.sql valendo no banco);
+   - a conexão local da família continua funcionando depois de recarregar o Caddy.
 
 Voltar atrás: `update public.ha_config set url_ponte = null where id = 'default';`
 
 ## /etc/ponte.env (dono root, modo 600)
 ```
 SUPABASE_URL=...
-SUPABASE_ANON_KEY=...   # chave pública do app; nunca a service_role
+# chave pública do app; nunca a service_role (comentário só em linha própria)
+SUPABASE_ANON_KEY=...
 HA_URL=http://IP-DO-HOME-ASSISTANT:8123
 HA_TOKEN=...
 DENO_DIR=/opt/ponte/cache

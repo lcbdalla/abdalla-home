@@ -93,7 +93,7 @@ function lerEstados(base: string, cabecalho: Record<string, string>): Promise<an
 const SEM_CONFERIR = "Não consegui conferir o seu acesso agora. Tente de novo daqui a pouco.";
 // Visitante nunca abre a casa: fechadura, alarme e QUALQUER portão (há mais de um aparelho do mesmo portão).
 const abreACasa = (entidade: string, nome: string) => ["lock", "alarm_control_panel"].includes(entidade.split(".")[0])
-  || (!entidade.startsWith("light.") && /port[aã]o|(^|[^a-z])gate/i.test(`${entidade} ${nome}`) && !/luz|ilumina|arandela|poste|refletor/i.test(nome));
+  || (!entidade.startsWith("light.") && /port[aã]o|(^|[^a-z])gate/i.test(`${entidade} ${nome}`) && (entidade.startsWith("cover.") || !/luz|ilumina|arandela|poste|refletor/i.test(nome)));
 
 // Só rede interna de verdade (o Caddy, na mesma máquina, informa de onde veio). Túnel da Cloudflare não passa.
 const DA_CASA = /^(::ffff:)?(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d/;
