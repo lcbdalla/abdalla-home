@@ -47,6 +47,7 @@ const SETORES = [
   { id: "Casa", cor: "#2b7a8c" },
   { id: "Área externa", cor: "#c8862a" },
 ];
+const SETOR_EXTERNO = "Área externa"; // no Controle, colaborador deste setor só usa as luzes da Área Externa (regra no banco)
 const setorCor = (s) => (SETORES.find((x) => x.id === s)?.cor) || "#726b5e";
 
 // Convite de instalação (PWA). O navegador avisa quando o app pode ser instalado
@@ -1426,12 +1427,12 @@ function EquipeView({ users, souAdmin, euId, showToast, onRecarregar }) {
                 <div className="flex items-center gap-2 mt-1.5" style={{ paddingLeft: 40 }}>
                   <DoorOpen size={13} style={{ color: C.cinzaClaro }} />
                   <div className="flex-1" style={{ fontSize: 13, color: C.cinza }}>O que pode controlar</div>
-                  <button onClick={() => setAmbientesDe(u)} style={{ fontSize: 13, fontWeight: 700, color: C.pasto, padding: "4px 2px" }}>
+                  {u.papel === "colaborador" && u.setor === SETOR_EXTERNO ? <span style={{ fontSize: 13, fontWeight: 700, color: setorCor(u.setor) }}>Só luzes da área externa</span> : <button onClick={() => setAmbientesDe(u)} style={{ fontSize: 13, fontWeight: 700, color: C.pasto, padding: "4px 2px" }}>
                     {!u.ambientesControle && !u.equipamentosControle ? "Tudo" : [
                       u.ambientesControle?.length ? `${u.ambientesControle.length} ${u.ambientesControle.length === 1 ? "ambiente" : "ambientes"}` : "",
                       u.equipamentosControle?.length ? `${u.equipamentosControle.length} ${u.equipamentosControle.length === 1 ? "aparelho" : "aparelhos"}` : "",
                     ].filter(Boolean).join(" + ") || "Nada"} ›
-                  </button>
+                  </button>}
                 </div>
               )}
               {u.podeControle && (
@@ -2145,6 +2146,26 @@ const precisaDoHA = (id, usados) => acompanhar(id, null) && (usados.has(id) || !
 const HA_SHOW = new Set(["light", "switch", "climate", "fan", "media_player", "cover", "lock", "input_boolean", "input_button", "remote"]);
 const ABERTOS_TTL = 8 * 3600000; // 8h sem uso: o Controle volta a mostrar só os pavimentos
 const PROXY_FN = "controle-proxy"; // intermediário no servidor (supabase/functions/controle-proxy)
+// Colaborador e visitante controlam a casa só pela rede do rancho: o pedido vai para a ponte de lá
+// (mesmas regras do controle-proxy). Enquanto o endereço dela não estiver no banco, segue pelo controle-proxy.
+const soNoRancho = (eu) => ["colaborador", "visitante"].includes(eu?.papel) && !eu.ehTv;
+const _ponte = { uid: null, url: null };
+async function pedirControle(eu, body) {
+  if (!soNoRancho(eu)) return supabase.functions.invoke(PROXY_FN, { body });
+  if (_ponte.uid !== eu.id) {
+    const { data, error } = await supabase.rpc("endereco_ponte");
+    if (!error) Object.assign(_ponte, { uid: eu.id, url: data || null });
+  }
+  if (_ponte.uid !== eu.id || !_ponte.url) return supabase.functions.invoke(PROXY_FN, { body });
+  const perm = await permissaoRedeLocal();
+  if (perm === "denied") return { error: { naPonte: "Este celular bloqueou o acesso à rede do rancho. Libere em: configurações do site > Rede local." } };
+  const { data: { session } } = await supabase.auth.getSession();
+  try {
+    // Com a pergunta do Chrome na tela, espera a pessoa responder.
+    const r = await fetch(_ponte.url, { method: "POST", headers: { Authorization: "Bearer " + session?.access_token, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(perm === "prompt" ? 60000 : 8000) });
+    return r.ok ? { data: await r.json() } : { error: { context: r, naPonte: r.status === 502 ? "A casa não respondeu agora. Tente de novo em instantes." : "" } };
+  } catch { return { error: { naPonte: "O controle da casa funciona só no Wi-Fi do rancho. Confira se este celular está nele." } }; }
+}
 // Grupo de luz (entidade light que só junta outras) — não mostramos para não duplicar.
 const ehGrupoLuz = (id, attrs) => id.split(".")[0] === "light" && Array.isArray(attrs?.entity_id);
 // Domínios que aparecem para o gestor escolher (o resto é ruído).
@@ -6198,11 +6219,11 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
       // Modo intermediário: pergunta os estados a cada 3 s (só com o app na tela).
       let timer = null, renovou = false;
       const buscar = async () => {
-        const { data, error } = await supabase.functions.invoke(PROXY_FN, { body: { acao: "estados" } });
+        const { data, error } = await pedirControle(eu, { acao: "estados" });
         if (!ativo) return;
         if (error) {
           const st = error?.context?.status;
-          if (st === 404) { setUsarProxy(false); return; } // intermediário ainda não publicado: conexão direta
+          if (st === 404 && !soNoRancho(eu)) { setUsarProxy(false); return; } // intermediário ainda não publicado: conexão direta
           // Login vencido: renova uma vez e tenta de novo antes de mostrar erro.
           if (st === 401 && !renovou) {
             renovou = true;
@@ -6213,7 +6234,7 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
             setErro("O acesso deste aparelho foi encerrado. Saia e entre de novo (visitante: leia o QR Code de novo)."); setStatus("erro"); return;
           }
           let msg = ""; try { msg = (await error.context.json())?.error || ""; } catch { /* sem corpo */ }
-          setErro(msg || "Não consegui falar com o controle da casa."); setStatus("erro"); return;
+          setErro(msg || error.naPonte || "Não consegui falar com o controle da casa."); setStatus("erro"); return;
         }
         renovou = false;
         const map = {};
@@ -6594,10 +6615,10 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
     preverToque(service, entityId, serviceData);
     if (usarProxy) {
       setAviso({ texto: "Comando enviado…" });
-      supabase.functions.invoke(PROXY_FN, { body: { acao: "servico", domain, service, entity_id: entityId, data: serviceData || {} } }).then(async ({ error }) => {
+      pedirControle(eu, { acao: "servico", domain, service, entity_id: entityId, data: serviceData || {} }).then(async ({ error }) => {
         if (error) {
           setOtim((o) => { const n = { ...o }; delete n[entityId]; return n; }); // não deu: volta a mostrar o estado real
-          let msg = ""; try { msg = (await error.context.json())?.error || ""; } catch { /* sem corpo */ } setAviso({ erro: true, texto: "Não consegui executar: " + (msg || error.message) }); return;
+          let msg = ""; try { msg = (await error.context.json())?.error || ""; } catch { /* sem corpo */ } setAviso({ erro: true, texto: "Não consegui executar: " + (msg || error.naPonte || error.message) }); return;
         }
         setTimeout(() => proxyRefresh.current?.(), 400);  // mostra o novo estado logo
         setTimeout(() => proxyRefresh.current?.(), 1800); // e de novo (persiana e ar demoram)

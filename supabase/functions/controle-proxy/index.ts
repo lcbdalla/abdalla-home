@@ -12,6 +12,11 @@
 // Deploy: painel do Supabase > Edge Functions > Deploy a new function > Via Editor.
 // Digite o NOME "controle-proxy" ANTES de publicar e cole este arquivo.
 // Depois, em Settings da função, DESLIGUE "Verify JWT" (a checagem é feita aqui).
+//
+// PONTE LOCAL: este MESMO arquivo roda também num servidor dentro do rancho (Deno), quando existe a
+// variável HA_URL. Lá ele atende colaborador e visitante só pela rede do rancho, sem a nuvem no
+// caminho do comando. Usa o login da própria pessoa (regras do banco), nunca a chave secreta, e o
+// token do Home Assistant fica só nesse servidor. Ver supabase/ponte/LEIA-ME.md.
 // -----------------------------------------------------------------------------
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
@@ -20,6 +25,7 @@ const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-region",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Private-Network": "true", // ponte local: o app (internet) chama um endereço da rede do rancho
 };
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
@@ -61,25 +67,42 @@ const VINCULADOS: Record<string, string[]> = {
   "switch.lareira": ["select.lareira_aquecimento", "number.lareira_temperatura", "select.lareira_intensidade_da_chama", "select.lareira_cor_da_chama", "select.lareira_cor_do_carvao", "select.lareira_brilho_do_carvao"],
 };
 
-Deno.serve(async (req) => {
+const LOCAL = Deno.env.get("HA_URL") ? { base_url: Deno.env.get("HA_URL")!, token: Deno.env.get("HA_TOKEN") || "" } : null;
+// Só na ponte: guarda por 30 s quem é a pessoa e o que ela pode, para o comando não esperar a internet.
+const memo = new Map<string, { em: number; v: Promise<any> }>();
+function lembrar(chave: string, buscar: () => PromiseLike<any>): Promise<any> {
+  if (!LOCAL) return Promise.resolve(buscar());
+  const g = memo.get(chave);
+  if (g && Date.now() - g.em < 30000) return g.v;
+  if (memo.size > 500) memo.clear();
+  const v = Promise.resolve(buscar()).then((r) => { if (r?.error) memo.delete(chave); return r; }, (e) => { memo.delete(chave); throw e; });
+  memo.set(chave, { em: Date.now(), v });
+  return v;
+}
+// Só rede interna de verdade (o Caddy, na mesma máquina, informa de onde veio). Túnel da Cloudflare não passa.
+const DA_CASA = /^(::ffff:)?(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d/;
+const veioDaCasa = (req: Request) => !req.headers.has("cf-connecting-ip") && DA_CASA.test((req.headers.get("x-forwarded-for") || "").split(",").pop()!.trim());
+
+const atender = async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   if (req.method !== "POST") return json({ error: "Método não permitido" }, 405);
+  if (LOCAL && !veioDaCasa(req)) return json({ error: "Só pela rede do rancho." }, 403);
 
   const url = Deno.env.get("SUPABASE_URL")!;
   // Chave secreta: formato novo (SUPABASE_SECRET_KEYS) ou o legado (SUPABASE_SERVICE_ROLE_KEY).
   let serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
   try { serviceKey = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}").default || serviceKey; } catch { /* usa o legado */ }
-  const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  const semSessao = { persistSession: false, autoRefreshToken: false };
+  const admin = LOCAL
+    ? createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, { auth: semSessao, global: { headers: { Authorization: "Bearer " + jwt } } })
+    : createClient(url, serviceKey, { auth: semSessao });
 
   // 1) Quem chamou e se ainda pode controlar a casa.
-  const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  const { data: quem, error: errQuem } = await admin.auth.getUser(jwt);
+  const { data: quem, error: errQuem } = await lembrar("quem:" + jwt, () => admin.auth.getUser(jwt));
+  if (LOCAL && errQuem && !(errQuem.status >= 400 && errQuem.status < 500)) return json({ error: "O rancho está sem internet para conferir o seu acesso. Tente de novo daqui a pouco." }, 503);
   if (errQuem || !quem?.user) return json({ error: "Sua sessão expirou. Saia e entre de novo no app." }, 401);
-  const { data: p } = await admin
-    .from("perfis")
-    .select("*")
-    .eq("id", quem.user.id)
-    .maybeSingle();
+  const { data: p } = await lembrar("perfil:" + jwt, () => admin.from("perfis").select("*").eq("id", quem.user.id).maybeSingle());
   if (!p || p.ativo === false) return json({ error: "Seu acesso ao app foi removido." }, 403);
   if (p.expira_em && new Date(p.expira_em).getTime() <= Date.now()) {
     return json({ error: "Seu acesso de visitante expirou. Peça um novo QR Code." }, 403);
@@ -87,6 +110,8 @@ Deno.serve(async (req) => {
 
   let body: any;
   try { body = await req.json(); } catch { return json({ error: "Pedido inválido." }, 400); }
+
+  if (LOCAL && !["estados", "servico"].includes(body?.acao)) return json({ error: "Ação desconhecida." }, 400);
 
   // 1b) Tempo: qualquer pessoa ativa do app pode LER a estação meteorológica (nada é comandado).
   // 1c) Situação da casa ("Sobre a propriedade", só admin): nível da caixa d'água e baterias
@@ -143,15 +168,23 @@ Deno.serve(async (req) => {
   if (!(p.pode_controle || p.pode_gerir_controle)) return json({ error: "Você não tem acesso ao controle da casa." }, 403);
 
   // 2) Configuração do Home Assistant e lista de aparelhos cadastrados.
-  const { data: cfg } = await admin.from("ha_config").select("base_url, token").eq("id", "default").maybeSingle();
+  const cfg: any = LOCAL || (await admin.from("ha_config").select("*").eq("id", "default").maybeSingle()).data; // "*": url_ponte é opcional
   if (!cfg?.base_url || !cfg?.token) return json({ error: "O controle da casa ainda não foi configurado." }, 500);
+  // Com a ponte do rancho ligada (ha_config.url_ponte), colaborador e visitante não passam mais pela nuvem.
+  // A TV do Quarto Visita é um aparelho da casa e continua como estava.
+  if (!LOCAL && cfg.url_ponte && ["colaborador", "visitante"].includes(p.papel) && p.eh_tv !== true) {
+    return json({ error: "O controle da casa funciona só no Wi-Fi do rancho. Conecte o celular nele e abra o app de novo." }, 403);
+  }
   const base = String(cfg.base_url).replace(/\/+$/, "");
   const cabecalho = { Authorization: "Bearer " + cfg.token, "Content-Type": "application/json" };
-  const { data: eqs } = await admin.from("controle_equipamentos").select("id, entity_id, ambiente_id, nome");
+  // Setor "Área externa": lê a lista com o login da própria pessoa, para valer a regra do banco (só luzes de fora).
+  const leitor = !LOCAL && p.papel === "colaborador" && p.setor === "Área externa"
+    ? createClient(url, serviceKey, { auth: semSessao, global: { headers: { Authorization: "Bearer " + jwt } } }) : admin;
+  const { data: eqs } = await lembrar("eqs:" + jwt, () => leitor.from("controle_equipamentos").select("id, entity_id, ambiente_id, nome"));
   let lista = eqs || [];
   if (p.papel === "visitante") {
     // Visitante: só os cômodos com "Visitantes podem usar" ligado.
-    const { data: ambs, error: errAmb } = await admin.from("ambientes").select("id").eq("visitante", true);
+    const { data: ambs, error: errAmb } = await lembrar("ambs:" + jwt, () => admin.from("ambientes").select("id").eq("visitante", true));
     if (errAmb) return json({ error: "Falta rodar o SQL visitante-ambientes.sql no Supabase." }, 500);
     const liberados = new Set((ambs || []).map((a: { id: string }) => a.id));
     lista = lista.filter((q: { ambiente_id: string }) => liberados.has(q.ambiente_id));
@@ -364,4 +397,6 @@ Deno.serve(async (req) => {
   }
 
   return json({ error: "Ação desconhecida." }, 400);
-});
+};
+if (LOCAL) Deno.serve({ hostname: "127.0.0.1", port: Number(Deno.env.get("PORTA") || 8787) }, atender);
+else Deno.serve(atender);
