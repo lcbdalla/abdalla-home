@@ -19,7 +19,7 @@
 // token do Home Assistant fica só nesse servidor. Ver supabase/ponte/LEIA-ME.md.
 // -----------------------------------------------------------------------------
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.121.0";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -79,6 +79,22 @@ function lembrar(chave: string, buscar: () => PromiseLike<any>): Promise<any> {
   memo.set(chave, { em: Date.now(), v });
   return v;
 }
+// Só na ponte: a lista de estados da casa é grande; vale 1,5 s para todos e é apagada a cada comando.
+let estadosEm = 0, estadosCasa: Promise<any[]> | null = null;
+function lerEstados(base: string, cabecalho: Record<string, string>): Promise<any[]> {
+  if (LOCAL && estadosCasa && Date.now() - estadosEm < 1500) return estadosCasa;
+  const v = fetch(base + "/api/states", { headers: cabecalho }).then(async (r) => {
+    if (!r.ok) throw new Error(`O Home Assistant não respondeu (${r.status}).`);
+    const t = await r.json(); return Array.isArray(t) ? t : [];
+  });
+  estadosEm = Date.now(); estadosCasa = v; v.catch(() => { if (estadosCasa === v) estadosCasa = null; });
+  return v;
+}
+const SEM_CONFERIR = "Não consegui conferir o seu acesso agora. Tente de novo daqui a pouco.";
+// Visitante nunca abre a casa: fechadura, alarme e QUALQUER portão (há mais de um aparelho do mesmo portão).
+const abreACasa = (entidade: string, nome: string) => ["lock", "alarm_control_panel"].includes(entidade.split(".")[0])
+  || (!entidade.startsWith("light.") && /port[aã]o|(^|[^a-z])gate/i.test(`${entidade} ${nome}`) && !/luz|ilumina|arandela|poste|refletor/i.test(nome));
+
 // Só rede interna de verdade (o Caddy, na mesma máquina, informa de onde veio). Túnel da Cloudflare não passa.
 const DA_CASA = /^(::ffff:)?(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d/;
 const veioDaCasa = (req: Request) => !req.headers.has("cf-connecting-ip") && DA_CASA.test((req.headers.get("x-forwarded-for") || "").split(",").pop()!.trim());
@@ -100,9 +116,10 @@ const atender = async (req: Request) => {
 
   // 1) Quem chamou e se ainda pode controlar a casa.
   const { data: quem, error: errQuem } = await lembrar("quem:" + jwt, () => admin.auth.getUser(jwt));
-  if (LOCAL && errQuem && !(errQuem.status >= 400 && errQuem.status < 500)) return json({ error: "O rancho está sem internet para conferir o seu acesso. Tente de novo daqui a pouco." }, 503);
+  if (LOCAL && errQuem && !(errQuem.status >= 400 && errQuem.status < 500)) return json({ error: SEM_CONFERIR }, 503);
   if (errQuem || !quem?.user) return json({ error: "Sua sessão expirou. Saia e entre de novo no app." }, 401);
-  const { data: p } = await lembrar("perfil:" + jwt, () => admin.from("perfis").select("*").eq("id", quem.user.id).maybeSingle());
+  const { data: p, error: errP } = await lembrar("perfil:" + jwt, () => admin.from("perfis").select("*").eq("id", quem.user.id).maybeSingle());
+  if (errP) return json({ error: SEM_CONFERIR }, 503);
   if (!p || p.ativo === false) return json({ error: "Seu acesso ao app foi removido." }, 403);
   if (p.expira_em && new Date(p.expira_em).getTime() <= Date.now()) {
     return json({ error: "Seu acesso de visitante expirou. Peça um novo QR Code." }, 403);
@@ -180,7 +197,8 @@ const atender = async (req: Request) => {
   // Setor "Área externa": lê a lista com o login da própria pessoa, para valer a regra do banco (só luzes de fora).
   const leitor = !LOCAL && p.papel === "colaborador" && p.setor === "Área externa"
     ? createClient(url, serviceKey, { auth: semSessao, global: { headers: { Authorization: "Bearer " + jwt } } }) : admin;
-  const { data: eqs } = await lembrar("eqs:" + jwt, () => leitor.from("controle_equipamentos").select("id, entity_id, ambiente_id, nome"));
+  const { data: eqs, error: errEqs } = await lembrar("eqs:" + jwt, () => leitor.from("controle_equipamentos").select("id, entity_id, ambiente_id, nome"));
+  if (errEqs) return json({ error: SEM_CONFERIR }, 503);
   let lista = eqs || [];
   if (p.papel === "visitante") {
     // Visitante: só os cômodos com "Visitantes podem usar" ligado.
@@ -317,10 +335,9 @@ const atender = async (req: Request) => {
 
   // 3a) Estados atuais — só dos aparelhos cadastrados.
   if (body?.acao === "estados") {
-    const r = await fetch(base + "/api/states", { headers: cabecalho });
-    if (!r.ok) return json({ error: `O Home Assistant não respondeu (${r.status}).` }, 502);
-    const todos = await r.json();
-    const estados = (Array.isArray(todos) ? todos : [])
+    let todos: any[];
+    try { todos = await lerEstados(base, cabecalho); } catch { return json({ error: "A casa não respondeu agora. Tente de novo em instantes." }, 502); }
+    const estados = todos
       .filter((s: any) => cadastrados.has(s.entity_id) || s.entity_id === "input_datetime.cascata_desligou_em" || s.entity_id === p.spotify_entity || ehMeuSpotify(s, p.nome) || (podeAlarme && ALARME.test(s.entity_id)))
       .map((s: any) => {
         const a = { ...(s.attributes || {}) };
@@ -359,14 +376,12 @@ const atender = async (req: Request) => {
     const recarregarMesa = domain === "homeassistant" && service === "reload_config_entry" && entity === "number.main_fader";
     const generico = (domain === "homeassistant" && GENERICOS.includes(service)) || recarregarMesa;
     if (!doProprioTipo && !generico) return json({ error: "Comando não permitido para este aparelho." }, 403);
-    // Visitante nunca abre a casa: fechadura, alarme e portão ficam só para ver, mesmo num cômodo liberado.
-    if (p.papel === "visitante" && (["lock", "alarm_control_panel"].includes(entity.split(".")[0]) || entity === "cover.portao_garagem")) {
-      return json({ error: "Visitante não pode usar fechadura, portão ou alarme." }, 403);
-    }
+    // Vale mesmo num cômodo liberado: para o visitante, esses ficam só para ver.
+    const eqNome = (lista.find((q: { entity_id: string; nome?: string }) => q.entity_id === entity) as { nome?: string } | undefined)?.nome || "";
+    if (p.papel === "visitante" && abreACasa(entity, eqNome)) return json({ error: "Visitante não pode usar fechadura, portão ou alarme." }, 403);
 
     // Cascata: depois de desligada, só liga de novo após 15 min (os canos ainda estão esvaziando; ligar
     // antes dá tranco e queima o motor). Mesma regra do app.
-    const eqNome = (lista.find((q: { entity_id: string; nome?: string }) => q.entity_id === entity) as { nome?: string } | undefined)?.nome || "";
     if ((service === "turn_on" || service === "toggle") && (entity === "switch.piscina_rele_3" || /cascata/i.test(eqNome))) {
       const rc = await fetch(`${base}/api/states/${entity}`, { headers: cabecalho });
       const sc = rc.ok ? await rc.json() : null;
@@ -387,11 +402,13 @@ const atender = async (req: Request) => {
       return json({ error: "Comando não permitido para este aparelho." }, 403);
     }
     for (const k of ["entity_id", "device_id", "area_id", "floor_id", "label_id", "target"]) delete dados[k]; // alvo travado
+    estadosCasa = null;
     const r = await fetch(`${base}/api/services/${domain}/${service}`, {
       method: "POST",
       headers: cabecalho,
       body: JSON.stringify({ ...dados, entity_id: entity }),
     });
+    estadosCasa = null; // uma leitura feita durante o comando pode trazer o estado antigo
     if (!r.ok) return json({ error: `O Home Assistant recusou o comando (${r.status}).` }, 502);
     return json({ ok: true });
   }

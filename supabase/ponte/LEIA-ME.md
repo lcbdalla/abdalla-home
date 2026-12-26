@@ -12,7 +12,8 @@ local do Home Assistant. Este repositório é público: endereços e tokens não
 1. Supabase: rodar `supabase/sql/area-externa-e-ponte.sql` (nada muda ainda para quem já usa).
 2. Supabase: publicar de novo a função `controle-proxy`.
 3. Home Assistant: criar um usuário só para a ponte, não administrador, e o token dele.
-4. Servidor: instalar o Deno, copiar `index.ts` para `/opt/ponte/`, criar `/etc/ponte.env` e o serviço.
+4. Servidor: trocar antes a chave de acesso (SSH); instalar o Deno, copiar `index.ts` para `/opt/ponte/`, criar `/etc/ponte.env` e o serviço.
+   Baixar as bibliotecas uma vez, com o mesmo DENO_DIR do serviço: `deno cache /opt/ponte/index.ts`.
 5. Caddy: acrescentar o caminho `/ponte`.
 6. Testar no Wi-Fi e fora dele; só então preencher `ha_config.url_ponte`.
 
@@ -24,7 +25,7 @@ SUPABASE_URL=...
 SUPABASE_ANON_KEY=...   # chave pública do app; nunca a service_role
 HA_URL=http://IP-DO-HOME-ASSISTANT:8123
 HA_TOKEN=...
-DENO_DIR=/var/cache/ponte
+DENO_DIR=/opt/ponte/cache
 ```
 
 ## /etc/systemd/system/ponte.service
@@ -36,9 +37,8 @@ Wants=network-online.target
 
 [Service]
 EnvironmentFile=/etc/ponte.env
-ExecStart=/usr/local/bin/deno run --allow-net --allow-env /opt/ponte/index.ts
+ExecStart=/usr/local/bin/deno run --cached-only --no-prompt --v8-flags=--max-old-space-size=160 --allow-env --allow-net=127.0.0.1:8787,IP-DO-HOME-ASSISTANT:8123,PROJETO.supabase.co /opt/ponte/index.ts
 DynamicUser=yes
-CacheDirectory=ponte
 ProtectSystem=strict
 ProtectHome=yes
 NoNewPrivileges=yes
@@ -53,7 +53,7 @@ WantedBy=multi-user.target
 ## Caddy: dentro do site do endereço local
 ```
 handle /ponte {
-	@fora not remote_ip 192.168.0.0/16
+	@fora not remote_ip 192.168.110.0/24 192.168.120.0/24   # só os Wi-Fi dos celulares; conferir com a rede
 	respond @fora 403
 	reverse_proxy 127.0.0.1:8787
 }
@@ -61,5 +61,8 @@ handle {
 	# o reverse_proxy do Home Assistant que já existe
 }
 ```
+Manter no bloco do Home Assistant as linhas `header_up -X-Forwarded-*`, e o `tls` fora dos `handle`.
+O usuário da ponte não é administrador: por ela, o botão que recarrega a mesa de som é recusado pelo HA.
+
 Se um dia um túnel (Cloudflare) passar por este Caddy, ele chega como IP interno: bloquear `/ponte`
 nesse nome. A ponte também recusa pedidos com o cabeçalho `CF-Connecting-IP`.

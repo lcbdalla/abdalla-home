@@ -13,7 +13,8 @@ $$;
 create or replace function public.eh_luz_externa(amb uuid, tipo text, entidade text, nome text)
 returns boolean language sql stable security definer set search_path = public as $$
   select tipo = 'interruptor' and entidade ~ '^(light|switch)\.'
-    and (coalesce(nome, '') || ' ' || entidade) !~* '(borda|cascata|filtro|hidro|aquec|coifa|chafariz|bomba|motor|irriga|tomada|port[aã]o)'
+    and (coalesce(nome, '') ~* '^(luz|luzes|ilumina|refletor|poste|arandela|balizador)' -- "Luz do Portão" é luz
+      or (coalesce(nome, '') || ' ' || entidade) !~* '(borda|cascata|filtro|hidro|aquec|coifa|chafariz|bomba|motor|irriga|tomada|port[aã]o)')
     and entidade !~ '^switch\.piscina_rele_[1-4]$'
     and exists (select 1 from public.ambientes a join public.pavimentos v on v.id = a.pavimento_id
                 where a.id = amb and v.nome = 'Área Externa');
