@@ -11,6 +11,7 @@ import QRCode from "qrcode";
 import { supabase, sessaoGuardada, apagarSessaoGuardada } from "./supabaseClient";
 import { listarEnderecos, conectarEmOrdem, permissaoRedeLocal, localResponde } from "./conexaoHA.js";
 import { podeSemInternet, lerCopia, ligarCopia, desligarCopia, atualizarCopia, perfilConfirmado, contaEntrou, limparAparelho } from "./semInternet.js";
+import { montarHistorico, temHistorico, rotulosHist, ligado } from "./historico.js"; // quem ligou e desligou (24 h)
 import PainelInfantil from "./PainelInfantil.jsx"; // modelo infantil do Controle ("Castelo Encantado")
 import CATALOGO_LAB from "./catalogoLab.json"; // aparelhos do painel LAB do Home Assistant (lista revisada)
 
@@ -5996,6 +5997,7 @@ function SemInternetModal({ copia, pronto, onMudar, onFechar }) {
 }
 
 function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
+  const [histAberto, setHistAberto] = useState(false); // "Quem ligou e desligou"
   const [sobreAberto, setSobreAberto] = useState(false); // abre por cima do Controle: ao fechar, continua nele
   const [copia, setCopia] = useState(() => lerCopia(eu?.id)); // "Usar sem internet neste celular"
   const [semNetAberto, setSemNetAberto] = useState(false);
@@ -6605,6 +6607,20 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
     }), 25000);
   };
 
+  // ---- Guarda quem tocou (só o que liga, desliga, abre ou fecha), para "Quem ligou e desligou" ----
+  // Sem internet, ou sem a tabela no banco, o comando vale do mesmo jeito: só fica sem o nome.
+  const registrarToque = (domain, service, entityId, data) => {
+    let ligou = null; // null = não dá para saber daqui (posição da cortina, troca de fonte, infravermelho)
+    if (domain === "remote") { entityId = TVS_COM_CONTROLE.find((t) => t.ir?.entity === entityId)?.tv; if (!entityId) return; } // TV que liga pelo infravermelho
+    else {
+      if (!temHistorico(entityId)) return;
+      const v = entsVis[entityId];
+      ligou = service === "unlock" ? true : service === "lock" ? false : ligado(entityId, previsto(service, v, data || {})?.state);
+      if (ligou == null ? !/^(set_cover_position|select_source|play_media)$/.test(service) : ligou === ligado(entityId, v?.state)) return; // volume, pausa… não ligam nada
+    }
+    supabase.rpc("registrar_acionamento", { p_entity: entityId, p_ligou: ligou }).then(() => {}, () => {});
+  };
+
   // ---- Envia um comando ao Home Assistant ----
   const enviar = (domain, service, entityId, serviceData) => {
     const eq = equipamentos.find((q) => q.entity_id === entityId);
@@ -6620,6 +6636,7 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
           setOtim((o) => { const n = { ...o }; delete n[entityId]; return n; }); // não deu: volta a mostrar o estado real
           let msg = ""; try { msg = (await error.context.json())?.error || ""; } catch { /* sem corpo */ } setAviso({ erro: true, texto: "Não consegui executar: " + (msg || error.naPonte || error.message) }); return;
         }
+        registrarToque(domain, service, entityId, serviceData);
         setTimeout(() => proxyRefresh.current?.(), 400);  // mostra o novo estado logo
         setTimeout(() => proxyRefresh.current?.(), 1800); // e de novo (persiana e ar demoram)
       });
@@ -6637,6 +6654,7 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
     comandosRef.current[idCmd] = entityId;
     // midea_ac_lan.set_attribute (LED do ar) recusa entity_id: vai só com os dados (device_id).
     ws.send(JSON.stringify({ id: idCmd, type: "call_service", domain, service, ...(domain === "midea_ac_lan" ? {} : { target: { entity_id: entityId } }), service_data: serviceData || {} }));
+    registrarToque(domain, service, entityId, serviceData);
     setAviso({ texto: "Comando enviado…" });
     setTimeout(() => setAviso((a) => (a && !a.erro ? null : a)), 2000);
   };
@@ -7130,6 +7148,7 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
             <button onClick={() => setAvisoBateria(null)} style={{ width: "100%", background: C.pasto, color: "#fff", borderRadius: 12, padding: 14, fontWeight: 700, fontSize: 16 }}>Entendi</button>
           </Sheet>
         )}
+        {histAberto && <HistoricoModal equipamentos={equipamentos} ambientes={ambientes} ents={entsVis} pedirHA={pedirHA} onFechar={() => setHistAberto(false)} />}
         {sobreAberto && <InfoModal eu={eu} onFechar={() => setSobreAberto(false)} />}
         {semNetAberto && <SemInternetModal copia={copia} pronto={!semNet && status === "ok" && configOk && !!cfgHaRef.current} onFechar={() => setSemNetAberto(false)}
           onMudar={(ligar) => {
@@ -7212,6 +7231,7 @@ function ControleApp({ eu, semNet, onVoltar, onSair, onEquipe, podeSobre }) {
                 ...(onEquipe ? [{ key: "equipe", icon: Users, cor: C.pasto, txt: "Equipe", on: onEquipe }] : []),
                 ...(!usarProxy && podeSemInternet(eu) ? [{ key: "semnet", icon: WifiOff, cor: C.lago, txt: "Usar sem internet", on: () => setSemNetAberto(true) }] : []),
                 { key: "tema", icon: tema === "dark" ? Sun : Moon, cor: C.ambar, txt: tema === "dark" ? "Modo claro" : "Modo noturno", on: () => { const n = tema === "dark" ? "light" : "dark"; aplicarTema(n); setTema(n); } },
+                ...(podeSobre && !usarProxy ? [{ key: "hist", icon: Clock, cor: C.lago, txt: "Quem ligou e desligou", on: () => setHistAberto(true) }] : []),
                 ...(podeSobre ? [{ key: "sobre", icon: Info, cor: C.lago, txt: "Sobre a propriedade", on: () => setSobreAberto(true) }] : []),
                 ]),
                 // Quem só tem o Controle (visitante, criança) não tem as Tarefas para sair por lá: sem este botão ficava preso na conta.
@@ -8049,6 +8069,68 @@ function useVoltarFecha(onFechar) {
       if (history.state?.popup === id) { _ignorarVoltar++; history.back(); }
     };
   }, []);
+}
+// "Quem ligou e desligou": por aparelho, a última vez que ligou e a última que desligou em 24 h.
+// A hora e a origem vêm do Home Assistant; o nome, dos toques guardados pelo app (acionamentos.sql).
+function HistoricoModal({ equipamentos, ambientes, ents, pedirHA, onFechar }) {
+  const [dados, setDados] = useState(null), [erro, setErro] = useState(""), [vez, setVez] = useState(0);
+  const [busca, setBusca] = useState(""), [soLigados, setSoLigados] = useState(false);
+  const aparelhos = equipamentos.filter((q, i) => temHistorico(q.entity_id) && equipamentos.findIndex((x) => x.entity_id === q.entity_id) === i);
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      const ids = aparelhos.map((q) => q.entity_id), de = new Date(Date.now() - 24 * 3600e3), periodo = { start_time: de.toISOString(), end_time: new Date().toISOString(), entity_ids: ids };
+      try {
+        const [eventos, historico, eu, toques] = await Promise.all([
+          pedirHA({ type: "logbook/get_events", ...periodo }, 40000).catch(() => []), // só a origem: sem ela, fica "não identificada"
+          pedirHA({ type: "history/history_during_period", ...periodo, include_start_time_state: true, significant_changes_only: false, minimal_response: true, no_attributes: true }, 40000),
+          pedirHA({ type: "auth/current_user" }).catch(() => null),
+          supabase.from("acionamentos").select("entity_id, nome, ligou, em").gte("em", de.toISOString()).order("em", { ascending: false }).limit(1000),
+        ]);
+        if (!vivo) return;
+        setDados({ semNomes: !!toques.error, hist: montarHistorico({ ids, de: de.getTime(), historico: historico || {}, eventos: eventos || [], uidApp: eu?.id, acionamentos: toques.data || [], ents }) });
+      } catch (e) { if (vivo) setErro(e.message); }
+    })();
+    return () => { vivo = false; };
+  }, [vez]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hora = (t) => { const d = new Date(t); return `${d.toDateString() === new Date().toDateString() ? "hoje" : "ontem"}, ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`; };
+  const linhas = aparelhos.map((q) => {
+    const h = dados?.hist[q.entity_id];
+    return { id: q.entity_id, h, nome: q.nome || ents[q.entity_id]?.attributes?.friendly_name || q.entity_id, comodo: ambientes.find((a) => a.id === q.ambiente_id)?.nome || "",
+      on: ligado(q.entity_id, ents[q.entity_id]?.state), t: Math.max(h?.ligou?.t || 0, h?.desligou?.t || 0) };
+  }).filter((x) => (x.h || x.on) && (!soLigados || x.on) && norm(`${x.nome} ${x.comodo}`).includes(norm(busca.trim())))
+    .sort((a, b) => b.t - a.t || a.nome.localeCompare(b.nome));
+  const linha = (cor, rot, x) => x && (
+    <div className="flex" style={{ gap: 8, fontSize: 13.5, marginTop: 4, color: C.terra }}>
+      <span style={{ width: 8, height: 8, borderRadius: 99, background: cor, flexShrink: 0, marginTop: 6 }} />
+      <span className="min-w-0"><b>{rot}</b> {hora(x.t)} · {x.quem}</span>
+    </div>
+  );
+  return (
+    <Sheet titulo="Quem ligou e desligou" onFechar={onFechar}>
+      <div style={{ color: C.cinza, fontSize: 13, marginBottom: 10 }}>A última vez de cada aparelho, nas últimas 24 horas. “Origem não identificada” é o que não passou pelo app: tecla na parede, automação, outro sistema ou aparelho que perdeu o sinal e voltou.</div>
+      {erro && <div style={{ color: C.vermelho, fontSize: 13.5, marginBottom: 8 }}>{erro} <button onClick={() => { setErro(""); setVez((n) => n + 1); }} style={{ color: C.pasto, fontWeight: 700, padding: "6px 4px" }}>Tentar de novo</button></div>}
+      {!dados && !erro && <div style={{ color: C.cinza, fontSize: 14 }}>Consultando a casa…</div>}
+      {dados && (<>
+        {dados.semNomes && <div style={{ background: alfa(C.ambar, 14), borderRadius: 10, padding: "8px 10px", fontSize: 13, marginBottom: 10 }}>Os nomes das pessoas não puderam ser lidos agora. O resto continua valendo.</div>}
+        <div className="flex gap-2" style={{ marginBottom: 10 }}>
+          <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar aparelho ou cômodo" aria-label="Buscar aparelho ou cômodo" style={{ ...inpSt, fontSize: 16, flex: 1, minWidth: 0 }} />
+          <button aria-pressed={soLigados} onClick={() => setSoLigados((v) => !v)} style={{ flexShrink: 0, borderRadius: 10, padding: "0 12px", fontSize: 13, fontWeight: 700, background: soLigados ? C.pasto : "transparent", color: soLigados ? "#fff" : C.cinza, border: `1px solid ${soLigados ? C.pasto : C.linha}` }}>Ligados agora</button>
+        </div>
+        {linhas.length === 0 && <div style={{ color: C.cinza, fontSize: 14 }}>Nada encontrado.</div>}
+        {linhas.map((x) => { const [lig, desl] = rotulosHist(x.id); const abre = lig !== "Ligou"; return (
+          <div key={x.id} style={{ background: C.card, border: `1px solid ${C.linha}`, borderRadius: 14, padding: "10px 12px", marginBottom: 8 }}>
+            <div className="flex items-center" style={{ gap: 8 }}>
+              <div className="flex-1 min-w-0"><span className="font-bold" style={{ fontSize: 15 }}>{x.nome}</span>{x.comodo && <span style={{ color: C.cinza, fontSize: 12.5 }}> · {x.comodo}</span>}</div>
+              {x.on && <span style={{ flexShrink: 0, background: alfa(C.pasto, 16), color: C.pasto, borderRadius: 999, padding: "3px 9px", fontSize: 12, fontWeight: 700 }}>{abre ? (lig === "Abriu" ? "Aberto" : "Destrancado") : "Ligado"}</span>}
+            </div>
+            {(x.h?.desligou?.t || 0) > (x.h?.ligou?.t || 0) ? <>{linha(C.cinzaClaro, desl, x.h.desligou)}{linha(C.pasto, lig, x.h.ligou)}</> : <>{linha(C.pasto, lig, x.h?.ligou)}{linha(C.cinzaClaro, desl, x.h?.desligou)}</>}
+            {!x.h && <div style={{ color: C.cinza, fontSize: 13.5, marginTop: 4 }}>Sem mudança registrada nas últimas 24 horas.</div>}
+          </div>
+        ); })}
+      </>)}
+    </Sheet>
+  );
 }
 function Sheet({ titulo, onFechar, children, topo, acao }) {
   useTravarRolagem();
