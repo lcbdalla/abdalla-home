@@ -4679,7 +4679,7 @@ function PainelMesa({ e, enviar }) {
       </div>
       {pronta && cfg.canais.map((c) => {
         const ativo = ents[c.on]?.state === "on";
-        const nivel = Math.round((Number(ents[c.fader]?.state) || 0) * 10);
+        const nivel = Math.round((Number(ents[c.fader]?.state) || 0) * 100);
         return (
           <div key={c.fader} className="flex items-center gap-2">
             <button onClick={() => enviar("switch", ativo ? "turn_off" : "turn_on", c.on)} aria-pressed={!ativo} aria-label={ativo ? `Mutar ${c.nome}` : `Tirar ${c.nome} do mudo`}
@@ -4688,9 +4688,9 @@ function PainelMesa({ e, enviar }) {
               {ativo ? <Volume2 size={19} /> : <VolumeX size={19} />}
             </button>
             <div className="flex-1 min-w-0">
-              <BarraLuz valor={nivel} min={0} max={10} step={1} rotulo={c.nome} etiqueta={c.nome} fmt={(v) => `${v * 10}%`}
+              <BarraLuz valor={nivel} min={0} max={100} step={1} rotulo={c.nome} etiqueta={c.nome} fmt={(v) => `${v}%`}
                 trilha={(pct) => `linear-gradient(to right, ${ativo ? LAGO : C.cinzaClaro} ${pct}%, ${cinza} ${pct}%)`}
-                onSoltar={(v) => enviar("number", "set_value", c.fader, { value: v / 10 })} />
+                onSoltar={(v) => enviar("number", "set_value", c.fader, { value: v / 100 })} />
             </div>
           </div>
         );
