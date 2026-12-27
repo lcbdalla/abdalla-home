@@ -18,9 +18,9 @@ const SEM_ORIGEM = "Origem não identificada";
 const ACOMODA = 5 * 60000; // depois de cair o sinal (ou do reinício diário da casa, 4h) os estados piscam por uns minutos
 
 // Toques no app que podem ter causado a mudança: do pouco antes (o registro chega pela internet) até
-// 25 s depois (90 s para TV e som, que demoram a avisar), e no mesmo sentido (quem desligou não ligou).
+// 25 s depois (90 s para TV, som, ar e cortina, que demoram a avisar), e no mesmo sentido (quem desligou não ligou).
 function toquesPerto(toques, id, t, on) {
-  const depois = id.startsWith("media_player.") ? 90000 : 25000;
+  const depois = /^(media_player|climate|cover)\./.test(id) ? 90000 : 25000;
   return toques.filter((c) => (c.ligou == null || c.ligou === on) && t - c.t >= -10000 && t - c.t <= depois).sort((a, b) => Math.abs(t - a.t) - Math.abs(t - b.t));
 }
 function quemFoi(ev, id, t, on, toques, uidApp) {
