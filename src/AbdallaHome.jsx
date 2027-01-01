@@ -8108,11 +8108,11 @@ function HistoricoModal({ equipamentos, ambientes, ents, pedirHA, onFechar }) {
   );
   return (
     <Sheet titulo="Quem ligou e desligou" onFechar={onFechar}>
-      <div style={{ color: C.cinza, fontSize: 13, marginBottom: 10 }}>A última vez de cada aparelho, nas últimas 24 horas. “Origem não identificada” é o que não passou pelo app: tecla na parede, automação, outro sistema ou aparelho que perdeu o sinal e voltou.</div>
+      <div style={{ color: C.cinza, fontSize: 13, marginBottom: 10 }}>A última vez de cada aparelho, nas últimas 24 horas.{!dados?.semNomes && " “Origem não identificada” é o que não passou pelo app: tecla na parede, automação, outro sistema ou aparelho que perdeu o sinal e voltou."}</div>
       {erro && <div style={{ color: C.vermelho, fontSize: 13.5, marginBottom: 8 }}>{erro} <button onClick={() => { setErro(""); setVez((n) => n + 1); }} style={{ color: C.pasto, fontWeight: 700, padding: "6px 4px" }}>Tentar de novo</button></div>}
       {!dados && !erro && <div style={{ color: C.cinza, fontSize: 14 }}>Consultando a casa…</div>}
       {dados && (<>
-        {dados.semNomes && <div style={{ background: alfa(C.ambar, 14), borderRadius: 10, padding: "8px 10px", fontSize: 13, marginBottom: 10 }}>Os nomes das pessoas não puderam ser lidos agora. O resto continua valendo.</div>}
+        {dados.semNomes && <div style={{ background: alfa(C.ambar, 14), borderRadius: 10, padding: "8px 10px", fontSize: 13, marginBottom: 10 }}>Os nomes de quem tocou no app não puderam ser lidos. Por isso até o que foi feito pelo app aparece como “Origem não identificada”.</div>}
         <div className="flex gap-2" style={{ marginBottom: 10 }}>
           <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar aparelho ou cômodo" aria-label="Buscar aparelho ou cômodo" style={{ ...inpSt, fontSize: 16, flex: 1, minWidth: 0 }} />
           <button aria-pressed={soLigados} onClick={() => setSoLigados((v) => !v)} style={{ flexShrink: 0, borderRadius: 10, padding: "0 12px", fontSize: 13, fontWeight: 700, background: soLigados ? C.pasto : "transparent", color: soLigados ? "#fff" : C.cinza, border: `1px solid ${soLigados ? C.pasto : C.linha}` }}>Ligados agora</button>

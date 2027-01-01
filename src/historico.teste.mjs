@@ -34,6 +34,7 @@ assert.equal(h(L, "unavailable", [[20, "on"]]), undefined);
 const S = "media_player.s";
 assert.equal(h(S, "playing", [[100, "paused"], [110, "playing"]]), undefined);
 assert.equal(h(S, "off", [[170, "on"]], [toque(100, S, "Ana")]).ligou.quem, "Ana");
+assert.equal(h("climate.x", "off", [[160, "cool"]], [toque(100, "climate.x", "Leo", true)]).ligou.quem, "Leo"); // ar avisa tarde e sem origem
 // persiana: vale o começo do movimento
 r = h("cover.c", "closed", [[100, "opening"], [130, "open"]], [toque(99, "cover.c", "Ana", true)]);
 assert.equal(r.ligou.t, ms(100)); assert.equal(r.ligou.quem, "Ana");
